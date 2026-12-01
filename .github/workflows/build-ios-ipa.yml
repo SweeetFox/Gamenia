@@ -1,0 +1,107 @@
+# Builds an UNSIGNED Release Gamenia.ipa on a macOS runner.
+# Download it from the run's "Artifacts" section and sideload it (e.g. Sideloadly + a free Apple ID),
+# which re-signs the app for your device.
+name: Build unsigned iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      # Non-interactive Expo CLI; no telemetry from CI.
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      ARCHIVE_PATH: ${{ github.workspace }}/build/Gamenia.xcarchive
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          # Expo SDK 58 requires Node >= 22.13
+          node-version: 22
+          cache: npm
+
+      - name: Select Xcode
+        # Expo SDK 58 requires Xcode >= 26.4; pick the newest stable Xcode installed on the runner.
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Show toolchain
+        run: |
+          node --version
+          xcodebuild -version
+          pod --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate native iOS project
+        # Also runs `pod install` inside ios/.
+        run: npx expo prebuild --platform ios --clean
+
+      - name: Archive (Release, unsigned)
+        run: |
+          set -euo pipefail
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "Workspace: $WORKSPACE  Scheme: $SCHEME"
+          mkdir -p build
+          if ! xcodebuild \
+              -workspace "$WORKSPACE" \
+              -scheme "$SCHEME" \
+              -configuration Release \
+              -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -archivePath "$ARCHIVE_PATH" \
+              archive \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              > build/xcodebuild.log 2>&1; then
+            echo "::error::xcodebuild archive failed. Last 200 lines:"
+            tail -n 200 build/xcodebuild.log
+            exit 1
+          fi
+          grep -E "^\*\* ARCHIVE" build/xcodebuild.log || true
+
+      - name: Package Gamenia.ipa
+        run: |
+          set -euo pipefail
+          APP=$(find "$ARCHIVE_PATH/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP" ]; then echo "::error::No .app found in archive"; exit 1; fi
+          # A Release build must embed the JS bundle; fail loudly if it is missing.
+          if [ ! -f "$APP/main.jsbundle" ]; then echo "::error::main.jsbundle missing from $APP"; exit 1; fi
+          rm -rf build/ipa && mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry ../Gamenia.ipa Payload)
+          ls -lh build/Gamenia.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" "$APP/Info.plist"
+
+      - name: Upload Gamenia.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gamenia-ipa
+          path: build/Gamenia.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
