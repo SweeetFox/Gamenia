@@ -22,6 +22,16 @@ function botTarget(r: Run): number {
   return 50;
 }
 
+let steeringLosses = 0;
+let lazyLosses = 0;
+process.on('exit', () => {
+  console.log(`\nSteering bot lost ${steeringLosses}/${STAGE_COUNT}; lazy bot lost ${lazyLosses}/${STAGE_COUNT}.`);
+  // Balance contract: a player who steers clears every stage; ignoring the road must fail some.
+  if (steeringLosses > 0 || lazyLosses === 0) {
+    console.error('✘ Squad Runner balance check failed');
+    process.exitCode = 1;
+  } else console.log('✔ Squad Runner balance OK');
+});
 for (const lazy of [false, true]) for (let s = 0; s < STAGE_COUNT; s++) {
   const r = createRun(s, 170);
   const dt = 1 / 60;
@@ -30,6 +40,10 @@ for (const lazy of [false, true]) for (let s = 0; s < STAGE_COUNT; s++) {
     r.squadX += Math.max(-2, Math.min(2, tx - r.squadX));
     r.squadX = Math.max(6, Math.min(94, r.squadX));
     stepRun(r, dt);
+  }
+  if (r.status !== 'won') {
+    if (lazy) lazyLosses++;
+    else steeringLosses++;
   }
   console.log(`${lazy ? 'lazy bot (no steering)' : 'steering bot          '} Stage ${s + 1}: ${r.status.padEnd(7)} t=${r.t.toFixed(1)}s squad=${r.squad} weapon=${r.weapon} kills=${r.kills}`);
 }

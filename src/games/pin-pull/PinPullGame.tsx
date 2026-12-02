@@ -1,14 +1,16 @@
 import { memo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Circle, Defs, Ellipse, G, Line, LinearGradient, Path, Pattern, Polygon, RadialGradient, Rect, Stop } from 'react-native-svg';
-import { GameHeader, GameScreen, IconPill, LevelDots, ResultOverlay } from '@/design/components';
+import { GameHeader, GameScreen, IconPill, ResultOverlay } from '@/design/components';
+import type { GameProps } from '@/games';
+import { HELP } from '@/games/help';
 import { haptics } from '@/design/haptics';
 import { StageHud } from '@/design/hud';
 import { fourStarPath, Hills, makeStars, Moon, NIGHT, Palm, SkyRect, StarField } from '@/design/sky';
 import { playSound } from '@/design/sound';
 import { useGameLoop } from '@/design/useGameLoop';
 import { colors, darken, lighten, radius } from '@/design/theme';
-import { recordWin, useProgress } from '@/storage/store';
+import { recordLevelStars, recordWin, useProgress, useThemeMode } from '@/storage/store';
 import { LEVELS } from './levels';
 import { createWorld, pullPin, step, type Body, type LevelDef, type Pin, type World } from './physics';
 
@@ -314,11 +316,13 @@ function Board({
   stage,
   size,
   onEnd,
+  paused,
 }: {
   level: LevelDef;
   stage: number;
   size: number;
   onEnd: (status: 'won' | 'lost', reason?: string) => void;
+  paused?: boolean;
 }) {
   const world = useRef<World>(createWorld(level));
   const ended = useRef(false);
@@ -347,7 +351,7 @@ function Board({
       const reason = w.reason;
       setTimeout(() => onEnd(st, reason), st === 'won' ? 700 : 900);
     }
-  }, true);
+  }, !paused);
 
   const w = world.current;
   const won = w.status === 'won';
@@ -448,24 +452,31 @@ function Board({
 /* Screen                                                              */
 /* ------------------------------------------------------------------ */
 
-export default function PinPullGame() {
+export default function PinPullGame({ initialLevel }: GameProps) {
   const progress = useProgress(ID);
+  useThemeMode(); // scene art is fixed; overlays/modals read theme tokens at render
   const { width, height } = useWindowDimensions();
-  const [level, setLevel] = useState(() => Math.min(progress.level, LEVELS.length - 1));
+  const [level, setLevel] = useState(() => Math.min(initialLevel ?? progress.level, LEVELS.length - 1));
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<null | { status: 'won' | 'lost'; reason?: string }>(null);
+  const [paused, setPaused] = useState(false);
+  const fails = useRef(0);
 
   const restart = () => {
     setResult(null);
     setAttempt((a) => a + 1);
   };
   const goLevel = (lv: number) => {
+    fails.current = 0;
     setLevel(lv);
     restart();
   };
   const onEnd = (status: 'won' | 'lost', reason?: string) => {
     setResult({ status, reason });
-    if (status === 'won') recordWin(ID, { unlockLevel: Math.min(level + 1, LEVELS.length - 1), score: level + 1 });
+    if (status === 'won') {
+      recordWin(ID, { unlockLevel: level + 1, score: level + 1 });
+      recordLevelStars(ID, level, 3 - Math.min(2, fails.current));
+    } else fails.current += 1;
   };
 
   const def = LEVELS[level];
@@ -480,12 +491,13 @@ export default function PinPullGame() {
           title="Pin Pull Rescue"
           subtitle={def.name}
           right={<IconPill dark glyph="↻" label="Restart stage" onPress={restart} />}
+          help={HELP.pinpull}
+          onHelpToggle={setPaused}
         />
       }
     >
-      <LevelDots count={LEVELS.length} current={level} unlocked={progress.level} onPick={goLevel} accent={colors.orange} dark />
       <View style={{ alignItems: 'center', marginTop: 4 }}>
-        <Board key={`${level}:${attempt}`} level={def} stage={level + 1} size={boardW} onEnd={onEnd} />
+        <Board key={`${level}:${attempt}`} level={def} stage={level + 1} size={boardW} onEnd={onEnd} paused={paused} />
         <View style={styles.hintRow}>
           <Text style={{ fontSize: 16 }}>💡</Text>
           <Text style={styles.hint}>Tap a pin to pull it. {def.hint}</Text>

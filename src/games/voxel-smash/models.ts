@@ -14,14 +14,27 @@ export const PALETTE: Record<string, string> = {
   green: '#4CBF5A',
   dark: '#2E7D3A',
   yellow: '#FFD23F',
+  brown: '#8B5A2B',
+  lime: '#9BD14B',
 };
 
 /** x = column (left → right), y = depth (0 = front, facing the camera), z = height (0 = bottom). */
 export type Voxel = { x: number; y: number; z: number; c: string };
 export type Model = { name: string; emoji: string; w: number; h: number; depth: number; voxels: Voxel[] };
 
-/** Extrude a pixel sprite (rows top → bottom, one letter per color) `depth` cubes deep. */
-function sprite(name: string, emoji: string, depth: number, legend: Record<string, string>, rows: string[]): Model {
+/**
+ * Extrude a pixel sprite (rows top → bottom, one letter per color) `depth` cubes deep.
+ * `inset` optionally recesses a letter's pixels by N cubes from the front, so the other
+ * pixels stick out toward the camera (e.g. a beak or a base standing proud of the body).
+ */
+function sprite(
+  name: string,
+  emoji: string,
+  depth: number,
+  legend: Record<string, string>,
+  rows: string[],
+  inset: Record<string, number> = {},
+): Model {
   const h = rows.length;
   const w = Math.max(...rows.map((r) => r.length));
   const voxels: Voxel[] = [];
@@ -29,7 +42,7 @@ function sprite(name: string, emoji: string, depth: number, legend: Record<strin
     [...row].forEach((ch, x) => {
       const c = legend[ch];
       if (!c) return;
-      for (let y = 0; y < depth; y++) voxels.push({ x, y, z: h - 1 - ri, c });
+      for (let y = Math.min(inset[ch] ?? 0, depth - 1); y < depth; y++) voxels.push({ x, y, z: h - 1 - ri, c });
     });
   });
   return { name, emoji, w, h, depth, voxels };
@@ -120,6 +133,160 @@ export const MODELS: Model[] = [
     '..WWWWWWWWW..',
     '...WWWWWWW...',
     '.....WWW.....',
+  ]),
+  sprite('Heart Gem', '💖', 3, { R: 'red', P: 'pink', W: 'white' }, [
+    '..RRR...RRR..',
+    '.RPPRR.RRRRR.',
+    'RPWPRRRRRRRRR',
+    'RPPRRRRRRRRRR',
+    'RRRRRRRRRRRRR',
+    '.RRRRRRRRRRR.',
+    '..RRRRRRRRR..',
+    '...RRRRRRR...',
+    '....RRRRR....',
+    '.....RRR.....',
+    '......R......',
+  ]),
+  sprite('Ladybug', '🐞', 2, { R: 'red', K: 'black', W: 'white' }, [
+    '.....K....K.....',
+    '......K..K......',
+    '.....KKKKKK.....',
+    '....KWKKKKWK....',
+    '...KKKKKKKKKK...',
+    '..RRRRRKKRRRRR..',
+    '.RRKKRRKKRRKKRR.',
+    '.RRKKRRKKRRKKRR.',
+    'RRRRRRRKKRRRRRRR',
+    'RKKRRRRKKRRRRKKR',
+    'RKKRRRRKKRRRRKKR',
+    'RRRRRKKKKKKRRRRR',
+    '.RRRRRRKKRRRRRR.',
+    '..RRRRRKKRRRRR..',
+    '...RRRRKKRRRR...',
+    '.....RRKKRR.....',
+  ]),
+  sprite('Cactus', '🌵', 3, { G: 'green', D: 'dark', O: 'orange', P: 'pink' }, [
+    '......PP......',
+    '.....GGGG.....',
+    '.....GDGG.....',
+    '..G..GGDG.....',
+    '.GDG.GGGG..G..',
+    '.GGG.GDGG.GDG.',
+    '.GGGGGGGG.GGG.',
+    '..GGGGDGGGGGG.',
+    '.....GGGGGGG..',
+    '.....GDGG.....',
+    '.....GGGG.....',
+    '...OOOOOOOO...',
+    '....OOOOOO....',
+    '....OOOOOO....',
+    '.....OOOO.....',
+  ]),
+  sprite('Watermelon', '🍉', 2, { R: 'red', K: 'black', W: 'white', G: 'green', D: 'dark' }, [
+    'RRRRRRRRRRRRRRRRRR',
+    'RRRKRRRRRKRRRRKRRR',
+    'WRRRRRKRRRRRKRRRRW',
+    'GWRRKRRRRRRRRRRRWG',
+    'GWRRRRRRKRRRKRRWWG',
+    '.GWWRRKRRRRRRRWWG.',
+    '.GGWWWRRRRKRWWWGG.',
+    '..GGGWWWWWWWWGGG..',
+    '...DGGGGGGGGGGD...',
+    '....DDDDDDDDDD....',
+  ]),
+  // Side-on duck floating on water: the water base stands one cube proud of the body.
+  sprite(
+    'Rubber Duck',
+    '🦆',
+    3,
+    { Y: 'yellow', O: 'orange', K: 'black', W: 'white', S: 'sky' },
+    [
+      '.....YYYY.......',
+      '....YYYYYY......',
+      '...YYYKWYYY.....',
+      '...YYYKKYYY.....',
+      '.OOOYYYYYYY.....',
+      'OOOOOYYYYYY.....',
+      '.OOOYYYYYY......',
+      '....YYYYYYY...YY',
+      '..YYYYYYYYYYYYYY',
+      '.YYYYYYYYYYYYYYY',
+      '.YYYYYYYYYYYYYY.',
+      '.YYYYYYYYYYYYYY.',
+      '..YYYYYYYYYYYY..',
+      '.SSSYYYYYYYYYSSS',
+      'SSSSSSSSSSSSSSSS',
+    ],
+    { Y: 1, K: 1, W: 1 },
+  ),
+  sprite('Rocket', '🚀', 3, { R: 'red', W: 'white', S: 'sky', O: 'orange', Y: 'yellow' }, [
+    '.......RR.......',
+    '......RRRR......',
+    '.....RRRRRR.....',
+    '.....WWWWWW.....',
+    '....WWWSSWWW....',
+    '....WWSSSSWW....',
+    '....WWSSSSWW....',
+    '....WWWSSWWW....',
+    '....WWWWWWWW....',
+    '...RWWWWWWWWR...',
+    '..RRWWWRRWWWRR..',
+    '.RRRWWWRRWWWRRR.',
+    '.RRR.WWWWWW.RRR.',
+    '.RR...OOOO...RR.',
+    '.....OYYYYO.....',
+    '......OYYO......',
+  ]),
+  sprite('Ice Cream', '🍦', 3, { R: 'red', P: 'pink', W: 'white', E: 'beige', N: 'brown' }, [
+    '......RR......',
+    '.......R......',
+    '....PPPPPP....',
+    '...PWPPPPPPP..',
+    '..PWPPPPPPPPP.',
+    '..PPPPPPPPPPP.',
+    '.PPPPPPPPPPPPP',
+    '.PPPPPPPPPPPPP',
+    '.EEEEEEEEEEEE.',
+    '..ENEEENEEENE.',
+    '..EENEEENEEE..',
+    '...ENEEENEE...',
+    '...EEENEEEE...',
+    '....ENEEEN....',
+    '.....EENE.....',
+    '......NE......',
+  ]),
+  sprite('Owl', '🦉', 2, { N: 'brown', W: 'white', K: 'black', O: 'orange', E: 'beige' }, [
+    '.NN..........NN.',
+    '.NNN........NNN.',
+    '.NNNNNNNNNNNNNN.',
+    'NNWWWWNNNNWWWWNN',
+    'NWWKKWWNNWWKKWWN',
+    'NWWKKWWNNWWKKWWN',
+    'NNWWWWNOONWWWWNN',
+    'NNNNNNNOONNNNNNN',
+    'NNNEEEENNEEEENNN',
+    'NNEEEEEEEEEEEENN',
+    'NNEENEEEEEENEENN',
+    'NNEEEEEEEEEEEENN',
+    '.NNEEENEENEEENN.',
+    '..NNEEEEEEEENN..',
+    '...NNNNNNNNNN...',
+    '....OO....OO....',
+  ]),
+  sprite('Frog', '🐸', 3, { G: 'lime', D: 'green', W: 'white', K: 'black', R: 'red' }, [
+    '..WWW......WWW..',
+    '.WWKKW....WKKWW.',
+    '.WWKKWGGGGWKKWW.',
+    '..WWWGGGGGGWWW..',
+    '..GGGGGGGGGGGG..',
+    '.GGGGGGGGGGGGGG.',
+    '.GGDGGGGGGGGDGG.',
+    '.GGGDRRRRRRDGGG.',
+    '..GGGDDDDDDGGG..',
+    '...GGGGGGGGGG...',
+    '..GGDGGGGGGDGG..',
+    '.DDGG.GGGG.GGDD.',
+    'DDDD........DDDD',
   ]),
 ];
 

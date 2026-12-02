@@ -1,15 +1,44 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { ChunkyButton, GameHeader, GameScreen, LevelDots, PressableScale, ResultOverlay, useToast } from '@/design/components';
+import { ChunkyButton, GameHeader, GameScreen, PressableScale, ResultOverlay, useToast } from '@/design/components';
+import type { GameProps } from '@/games';
+import { HELP } from '@/games/help';
 import { haptics } from '@/design/haptics';
 import { playSound } from '@/design/sound';
 import { shuffle } from '@/design/useGameLoop';
 import { colors, radius } from '@/design/theme';
-import { recordWin, useProgress } from '@/storage/store';
+import { recordLevelStars, recordWin, useProgress, useThemeMode } from '@/storage/store';
 import { PUZZLES, TIER_COLORS, type Group } from './puzzles';
 
 const ID = 'connected';
 const MAX_MISTAKES = 4;
+/** Ink used on the pastel tier banners (they are light in both themes). */
+const BANNER_INK = '#1D2333';
+
+const UI = {
+  light: {
+    bg: '#FBF8FF',
+    tile: '#EFEFE6',
+    tileLip: '#D8D8CC',
+    tileInk: '#1D2333',
+    sel: '#5A594E',
+    selLip: '#3E3D35',
+    selInk: '#FFFFFF',
+    submit: '#1D2333',
+    submitInk: '#FFFFFF',
+  },
+  dark: {
+    bg: '#10131C',
+    tile: '#2A3042',
+    tileLip: '#1A1F2C',
+    tileInk: '#EEF1F8',
+    sel: '#E6E4D8',
+    selLip: '#B9B7AA',
+    selInk: '#1D2333',
+    submit: '#EEF1F8',
+    submitInk: '#1D2333',
+  },
+} as const;
 
 function SolvedBanner({ group }: { group: Group }) {
   const pop = useRef(new Animated.Value(0)).current;
@@ -29,10 +58,11 @@ function SolvedBanner({ group }: { group: Group }) {
   );
 }
 
-export default function ConnectedGame() {
+export default function ConnectedGame({ initialLevel }: GameProps) {
   const progress = useProgress(ID);
+  const ui = UI[useThemeMode()];
   const { width } = useWindowDimensions();
-  const [level, setLevel] = useState(() => Math.min(progress.level, PUZZLES.length - 1));
+  const [level, setLevel] = useState(() => Math.min(initialLevel ?? progress.level, PUZZLES.length - 1));
   const puzzle = PUZZLES[level];
 
   const [order, setOrder] = useState<string[]>(() => shuffle(PUZZLES[level].groups.flatMap((g) => g.words)));
@@ -76,7 +106,7 @@ export default function ConnectedGame() {
     if (selected.length !== 4 || status !== 'playing') return;
     const key = [...selected].sort().join('|');
     if (guesses.includes(key)) {
-      toast.show('Already guessed!', colors.inkSoft);
+      toast.show('Already guessed!', '#5B6478');
       haptics.warning();
       return;
     }
@@ -90,7 +120,8 @@ export default function ConnectedGame() {
       setSelected([]);
       if (nextSolved.length === 4) {
         setStatus('won');
-        recordWin(ID, { unlockLevel: Math.min(level + 1, PUZZLES.length - 1), score: level + 1 });
+        recordWin(ID, { unlockLevel: level + 1, score: level + 1 });
+        recordLevelStars(ID, level, 3 - Math.min(2, mistakes));
       }
       return;
     }
@@ -101,7 +132,7 @@ export default function ConnectedGame() {
     Animated.sequence(
       [10, -10, 8, -8, 4, 0].map((v) => Animated.timing(shake, { toValue: v, duration: 50, useNativeDriver: true })),
     ).start();
-    if (oneAway) toast.show('One away…', colors.ink);
+    if (oneAway) toast.show('One away…', '#2B3245');
     const m = mistakes + 1;
     setMistakes(m);
     if (m >= MAX_MISTAKES) {
@@ -119,18 +150,11 @@ export default function ConnectedGame() {
 
   return (
     <GameScreen
-      bg="#FBF8FF"
-      header={<GameHeader title="Connected" subtitle={`Puzzle ${level + 1} of ${PUZZLES.length}`} />}
+      bg={ui.bg}
+      header={<GameHeader title="Connected" subtitle={`Puzzle ${level + 1} of ${PUZZLES.length}`} help={HELP.connected} />}
     >
       <ScrollView contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 12, maxWidth: 520, width: '100%', alignSelf: 'center' }}>
-        <LevelDots
-          count={PUZZLES.length}
-          current={level}
-          unlocked={progress.level}
-          onPick={goLevel}
-          accent={colors.purple}
-        />
-        <Text style={styles.prompt}>Create four groups of four!</Text>
+        <Text style={[styles.prompt, { color: colors.inkSoft }]}>Create four groups of four!</Text>
 
         <View style={{ gap }}>
           {solved.map((g) => (
@@ -148,13 +172,21 @@ export default function ConnectedGame() {
                   haptic="none"
                   scaleTo={0.92}
                   accessibilityLabel={`${w}${isSel ? ', selected' : ''}`}
-                  style={[styles.tile, { width: tileW, height: tileW * 0.82 }, isSel && styles.tileSel]}
+                  style={[
+                    styles.tile,
+                    {
+                      width: tileW,
+                      height: tileW * 0.82,
+                      backgroundColor: isSel ? ui.sel : ui.tile,
+                      borderBottomColor: isSel ? ui.selLip : ui.tileLip,
+                    },
+                  ]}
                 >
                   <Text
                     numberOfLines={1}
                     adjustsFontSizeToFit
                     minimumFontScale={0.5}
-                    style={[styles.tileText, isSel && { color: '#fff' }]}
+                    style={[styles.tileText, { color: isSel ? ui.selInk : ui.tileInk }]}
                   >
                     {w}
                   </Text>
@@ -165,9 +197,12 @@ export default function ConnectedGame() {
         </View>
 
         <View style={styles.lives}>
-          <Text style={styles.livesText}>Mistakes remaining:</Text>
+          <Text style={[styles.livesText, { color: colors.inkSoft }]}>Mistakes remaining:</Text>
           {Array.from({ length: MAX_MISTAKES }, (_, i) => (
-            <View key={i} style={[styles.life, i >= MAX_MISTAKES - mistakes && { backgroundColor: colors.line, transform: [{ scale: 0.7 }] }]} />
+            <View
+              key={i}
+              style={[styles.life, { backgroundColor: ui.sel }, i >= MAX_MISTAKES - mistakes && { backgroundColor: colors.line, transform: [{ scale: 0.7 }] }]}
+            />
           ))}
         </View>
       </ScrollView>
@@ -188,7 +223,7 @@ export default function ConnectedGame() {
           onPress={() => setSelected([])}
           style={{ flex: 1 }}
         />
-        <ChunkyButton label="Submit" color={colors.ink} disabled={selected.length !== 4} onPress={submit} style={{ flex: 1.2 }} sound="none" />
+        <ChunkyButton label="Submit" color={ui.submit} textColor={ui.submitInk} disabled={selected.length !== 4} onPress={submit} style={{ flex: 1.2 }} sound="none" />
       </View>
 
       {toast.node}
@@ -214,22 +249,19 @@ export default function ConnectedGame() {
 }
 
 const styles = StyleSheet.create({
-  prompt: { textAlign: 'center', fontWeight: '700', color: colors.inkSoft, marginVertical: 12 },
+  prompt: { textAlign: 'center', fontWeight: '700', marginVertical: 12 },
   banner: { borderRadius: radius.md, paddingVertical: 12, paddingHorizontal: 10, alignItems: 'center', minHeight: 66, justifyContent: 'center' },
-  bannerTitle: { fontWeight: '900', fontSize: 15, color: colors.ink, letterSpacing: 0.5 },
-  bannerWords: { fontWeight: '600', fontSize: 13, color: colors.ink, marginTop: 2, textAlign: 'center' },
+  bannerTitle: { fontWeight: '900', fontSize: 15, color: BANNER_INK, letterSpacing: 0.5 },
+  bannerWords: { fontWeight: '600', fontSize: 13, color: BANNER_INK, marginTop: 2, textAlign: 'center' },
   tile: {
-    backgroundColor: '#EFEFE6',
     borderRadius: radius.sm + 2,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
     borderBottomWidth: 3,
-    borderBottomColor: '#D8D8CC',
   },
-  tileSel: { backgroundColor: '#5A594E', borderBottomColor: '#3E3D35' },
-  tileText: { fontWeight: '900', fontSize: 14, color: colors.ink },
+  tileText: { fontWeight: '900', fontSize: 14 },
   lives: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 18 },
-  livesText: { fontWeight: '700', color: colors.inkSoft, marginRight: 4 },
-  life: { width: 14, height: 14, borderRadius: 7, backgroundColor: '#5A594E' },
+  livesText: { fontWeight: '700', marginRight: 4 },
+  life: { width: 14, height: 14, borderRadius: 7 },
 });

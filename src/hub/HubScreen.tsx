@@ -1,10 +1,12 @@
 import { useRouter } from 'expo-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { MuteToggle, PressableScale, Tag } from '@/design/components';
+import { PressableScale, Tag } from '@/design/components';
+import { ThemeToggle, VersionLabel } from '@/design/settings-ui';
 import { colors, radius, type } from '@/design/theme';
-import { useSave, type GameProgress, type SaveState } from '@/storage/store';
+import { useProfile, useSave, useThemeMode, type GameProgress, type SaveState } from '@/storage/store';
+import { avatarById } from './avatars';
 import { CardArt } from './CardArt';
 import { ALL_TAGS, GAMES, type GameMeta } from './catalog';
 
@@ -13,7 +15,8 @@ const selectGames = (s: SaveState) => s.games;
 function progressLabel(g: GameMeta, p?: GameProgress) {
   if (!p) return 'New';
   if (g.levels) return `Lv ${Math.min(p.level + 1, g.levels)}/${g.levels}`;
-  if (g.id === 'farkle') return `${p.wins} wins`;
+  if (g.id === 'farkle' || g.id === 'msolitaire') return `${p.wins} wins`;
+  if (g.id === 'coinbounce') return p.best ? `Stage ${p.best}` : 'New';
   return p.best ? `Best ${p.best}` : 'New';
 }
 
@@ -23,14 +26,16 @@ export function HubScreen() {
   const { width } = useWindowDimensions();
   const saves = useSave(selectGames);
   const [tag, setTag] = useState('all');
+  useThemeMode(); // re-render on Light/Dark switch
+  const profile = useProfile();
+  const avatar = avatarById(profile.avatar);
 
-  const open = (id: string) => router.push({ pathname: '/play/[id]', params: { id } });
+  // Leveled games open their level picker first; match-based games (Farkle) start directly.
+  const open = (g: GameMeta) =>
+    g.levels
+      ? router.push({ pathname: '/levels/[id]', params: { id: g.id } })
+      : router.push({ pathname: '/play/[id]', params: { id: g.id } });
 
-  const recent = useMemo(
-    () =>
-      [...GAMES].sort((a, b) => (saves[b.id]?.lastPlayed ?? 0) - (saves[a.id]?.lastPlayed ?? 0)),
-    [saves],
-  );
   const totalWins = Object.values(saves).reduce((n, p) => n + (p?.wins ?? 0), 0);
   const filtered = tag === 'all' ? GAMES : GAMES.filter((g) => g.tags.includes(tag));
   const [featured, ...rest] = filtered;
@@ -47,39 +52,28 @@ export function HubScreen() {
         {/* Brand bar — no login, no settings clutter */}
         <View style={[styles.row, { paddingHorizontal: pad, justifyContent: 'space-between' }]}>
           <View>
-            <Text style={styles.brand}>gamenia</Text>
+            <Text style={[styles.brand, { color: colors.green }]}>gamenia</Text>
             <Text style={[type.small, { color: colors.inkSoft }]}>{GAMES.length} games · tap to play</Text>
           </View>
           <View style={[styles.row, { gap: 8 }]}>
-            <View style={styles.trophy}>
+            <View style={[styles.trophy, { backgroundColor: colors.card, borderColor: colors.line }]}>
               <Text style={{ fontSize: 14 }}>🏆</Text>
               <Text style={{ fontWeight: '900', color: colors.orange, marginLeft: 4 }}>{totalWins}</Text>
             </View>
-            <MuteToggle />
+            <ThemeToggle />
+            <PressableScale
+              accessibilityLabel={`Profile: ${profile.nickname}`}
+              onPress={() => router.push('/profile')}
+              scaleTo={0.9}
+              style={[styles.profileBtn, { backgroundColor: avatar.color, borderColor: colors.card }]}
+            >
+              <Text style={{ fontSize: 20 }}>{avatar.emoji}</Text>
+            </PressableScale>
           </View>
         </View>
 
-        {/* Stories-style quick launch row */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: pad, gap: 14, paddingVertical: 14 }}>
-          {recent.map((g) => {
-            const played = !!saves[g.id]?.lastPlayed;
-            return (
-              <PressableScale key={g.id} onPress={() => open(g.id)} style={{ alignItems: 'center', width: 64 }} accessibilityLabel={`Play ${g.title}`}>
-                <View style={[styles.storyRing, { borderColor: played ? g.gradient[0] : colors.line }]}>
-                  <View style={[styles.storyInner, { backgroundColor: g.gradient[1] }]}>
-                    <Text style={{ fontSize: 26 }}>{g.emoji}</Text>
-                  </View>
-                </View>
-                <Text numberOfLines={1} style={[type.small, { color: colors.ink, marginTop: 4, fontSize: 11 }]}>
-                  {g.title.split(' ').slice(-1)[0]}
-                </Text>
-              </PressableScale>
-            );
-          })}
-        </ScrollView>
-
         {/* Community-style tag filters */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: pad, gap: 8, paddingBottom: 14 }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: pad, gap: 8, paddingTop: 16, paddingBottom: 14 }}>
           {ALL_TAGS.map((t) => {
             const active = t === tag;
             return (
@@ -87,9 +81,9 @@ export function HubScreen() {
                 key={t}
                 haptic="select"
                 onPress={() => setTag(t)}
-                style={[styles.chip, active && { backgroundColor: colors.ink, borderColor: colors.ink }]}
+                style={[styles.chip, { backgroundColor: colors.card, borderColor: colors.line }, active && { backgroundColor: colors.ink, borderColor: colors.ink }]}
               >
-                <Text style={{ fontWeight: '800', fontSize: 13, color: active ? '#fff' : colors.inkSoft }}>
+                <Text style={{ fontWeight: '800', fontSize: 13, color: active ? colors.bg : colors.inkSoft }}>
                   {t === 'all' ? 'All games' : `#${t}`}
                 </Text>
               </PressableScale>
@@ -99,7 +93,7 @@ export function HubScreen() {
 
         {featured ? (
           <View style={{ paddingHorizontal: pad }}>
-            <PressableScale onPress={() => open(featured.id)} style={styles.card} scaleTo={0.97} accessibilityLabel={`Play ${featured.title}`}>
+            <PressableScale onPress={() => open(featured)} style={[styles.card, { backgroundColor: colors.card, borderColor: colors.line }]} scaleTo={0.97} accessibilityLabel={`Play ${featured.title}`}>
               <CardArt game={featured} height={170} emojiSize={78} />
               <View style={styles.playBadge}>
                 <Text style={{ color: '#fff', fontWeight: '900', fontSize: 12 }}>▶ PLAY</Text>
@@ -125,7 +119,7 @@ export function HubScreen() {
             const p = saves[g.id];
             const pct = g.levels && p ? Math.min(1, p.level / g.levels) : 0;
             return (
-              <PressableScale key={g.id} onPress={() => open(g.id)} style={[styles.card, { width: colW }]} scaleTo={0.95} accessibilityLabel={`Play ${g.title}`}>
+              <PressableScale key={g.id} onPress={() => open(g)} style={[styles.card, { width: colW, backgroundColor: colors.card, borderColor: colors.line }]} scaleTo={0.95} accessibilityLabel={`Play ${g.title}`}>
                 <CardArt game={g} height={110} />
                 <View style={{ padding: 12 }}>
                   <Text numberOfLines={1} style={[type.h2, { color: colors.ink }]}>{g.title}</Text>
@@ -138,7 +132,7 @@ export function HubScreen() {
                     ))}
                   </View>
                   {g.levels ? (
-                    <View style={styles.progressTrack}>
+                    <View style={[styles.progressTrack, { backgroundColor: colors.line }]}>
                       <View style={[styles.progressFill, { width: `${Math.max(4, pct * 100)}%`, backgroundColor: g.gradient[1] }]} />
                     </View>
                   ) : null}
@@ -148,6 +142,7 @@ export function HubScreen() {
             );
           })}
         </View>
+        <VersionLabel style={{ alignSelf: 'flex-end', marginTop: 14, marginRight: pad }} />
       </ScrollView>
     </View>
   );
@@ -155,34 +150,27 @@ export function HubScreen() {
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center' },
-  brand: { fontSize: 32, fontWeight: '900', color: colors.green, letterSpacing: -1 },
+  brand: { fontSize: 32, fontWeight: '900', letterSpacing: -1 },
+  profileBtn: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 3 },
   trophy: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 12,
     height: 38,
     borderRadius: 19,
-    backgroundColor: '#fff',
     borderWidth: 2,
-    borderColor: colors.line,
   },
-  storyRing: { width: 64, height: 64, borderRadius: 32, borderWidth: 3, padding: 3 },
-  storyInner: { flex: 1, borderRadius: 30, alignItems: 'center', justifyContent: 'center' },
   chip: {
     paddingHorizontal: 14,
     height: 36,
     borderRadius: radius.pill,
     borderWidth: 2,
-    borderColor: colors.line,
-    backgroundColor: '#fff',
     justifyContent: 'center',
   },
   card: {
-    backgroundColor: '#fff',
     borderRadius: radius.lg,
     overflow: 'hidden',
     borderWidth: 2,
-    borderColor: colors.line,
     borderBottomWidth: 5,
   },
   playBadge: {
@@ -194,6 +182,6 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: radius.pill,
   },
-  progressTrack: { height: 6, borderRadius: 3, backgroundColor: colors.line, marginTop: 10, overflow: 'hidden' },
+  progressTrack: { height: 6, borderRadius: 3, marginTop: 10, overflow: 'hidden' },
   progressFill: { height: 6, borderRadius: 3 },
 });

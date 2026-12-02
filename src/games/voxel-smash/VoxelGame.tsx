@@ -1,135 +1,135 @@
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Stack } from 'expo-router';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Circle, Defs, Ellipse, G, Line, LinearGradient, Path, Polygon, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
-import { GameHeader, GameScreen, IconPill, LevelDots, ResultOverlay } from '@/design/components';
+import { GameHeader, GameScreen, IconPill, ResultOverlay } from '@/design/components';
 import { haptics } from '@/design/haptics';
 import { StageHud } from '@/design/hud';
 import { playSound } from '@/design/sound';
 import { useGameLoop } from '@/design/useGameLoop';
 import { colors, darken, lighten, radius } from '@/design/theme';
-import { recordWin, useProgress } from '@/storage/store';
-import { reachableOfColor, solvableDeal } from './logic';
-import { COLUMNS, DOCK_SIZE, key, MODELS, PALETTE, ROWS, type Model, type Pod, type Voxel } from './models';
+import type { GameProps } from '@/games';
+import { HELP } from '@/games/help';
+import { recordLevelStars, recordWin, useProgress, useThemeMode } from '@/storage/store';
+import {
+  basis,
+  boundRadius,
+  buildFaces,
+  colorAt,
+  coords,
+  DEFAULT_CAMERA,
+  isExposed,
+  layerFaces,
+  makeGrid,
+  NORMALS,
+  orbit,
+  projectCell,
+  removeCell,
+  visibleCells,
+  type Basis,
+  type Grid,
+} from './geometry';
+import { solvableDeal } from './logic';
+import { COLUMNS, DOCK_SIZE, MODELS, PALETTE, ROWS, type Model, type Pod } from './models';
 
 const ID = 'voxel';
 const FIRE_INTERVAL = 0.07;
 const FLIGHT = 0.2;
-/** Oblique projection: each layer of depth shifts the cube up and to the right. */
-const DX = 0.45;
-const DY = 0.32;
 const GAP = 8;
-
-const SHADES = Object.fromEntries(
-  Object.entries(PALETTE).map(([k, c]) => [
-    k,
-    { front: c, top: lighten(c, 0.24), right: darken(c, 0.26), edge: darken(c, 0.28), hi: lighten(c, 0.45), lo: darken(c, 0.16) },
-  ]),
-);
 const SLATE = '#2F3340';
+const ROTATE_SPEED = 0.011;
 
-type Geom = { a: number; ox: number; oy: number };
 type DockPod = Pod & { cd: number; firedAt: number };
-type Shot = { k: string; color: string; t0: number; fx: number; fy: number; tx: number; ty: number };
+type Shot = { idx: number; color: string; t0: number; slot: number };
 type Bit = { x: number; y: number; vx: number; vy: number; color: string; t0: number; s: number };
 
 /* ------------------------------------------------------------------ */
-/* Voxel model (memoized pieces: only cubes whose neighbours changed redraw) */
+/* 3D model layer                                                       */
 /* ------------------------------------------------------------------ */
 
-const P = (g: Geom, X: number, Y: number, Z: number) => `${(g.ox + X * g.a + Y * g.a * DX).toFixed(1)},${(g.oy - Z * g.a - Y * g.a * DY).toFixed(1)}`;
+const fillCache = new Map<string, { fill: string; stroke: string }>();
+/** Face colour for a base colour at a quantized light intensity (0.5 … 1). */
+function shade(base: string, q: number) {
+  const k = `${base}|${q}`;
+  let v = fillCache.get(k);
+  if (!v) {
+    const t = q - 0.8;
+    const fill = t >= 0 ? lighten(base, t * 1.3) : darken(base, -t * 1.15);
+    v = { fill, stroke: darken(base, 0.42) };
+    fillCache.set(k, v);
+  }
+  return v;
+}
 
-const VoxelFront = memo(function VoxelFront({ x, y, z, c, a, ox, oy }: { x: number; y: number; z: number; c: string; a: number; ox: number; oy: number }) {
-  const s = SHADES[c];
-  const x0 = ox + x * a + y * a * DX;
-  const y0 = oy - (z + 1) * a - y * a * DY;
-  const b = Math.max(1, a * 0.14);
-  // Bevelled face: lit top/left edge, shaded bottom/right edge, crisp outline.
-  return (
-    <G>
-      <Rect x={x0} y={y0} width={a} height={a} fill={s.front} stroke={s.edge} strokeWidth={0.6} />
-      <Path d={`M${(x0 + b * 0.6).toFixed(1)} ${(y0 + a - b * 0.6).toFixed(1)}V${(y0 + b * 0.6).toFixed(1)}H${(x0 + a - b * 0.6).toFixed(1)}`} stroke={s.hi} strokeWidth={b * 0.8} fill="none" opacity={0.75} />
-      <Path d={`M${(x0 + a - b * 0.6).toFixed(1)} ${(y0 + b * 1.2).toFixed(1)}V${(y0 + a - b * 0.6).toFixed(1)}H${(x0 + b * 1.2).toFixed(1)}`} stroke={s.lo} strokeWidth={b * 0.8} fill="none" />
-    </G>
-  );
-});
+/** Light comes from the viewer's upper-left so the model always reads as a lit 3D object. */
+function lightIntensities(b: Basis) {
+  const L = [-0.35 * b.R[0] + 0.55 * b.U[0] + 0.76 * b.V[0], -0.35 * b.R[1] + 0.55 * b.U[1] + 0.76 * b.V[1], -0.35 * b.R[2] + 0.55 * b.U[2] + 0.76 * b.V[2]];
+  const len = Math.hypot(L[0], L[1], L[2]);
+  return NORMALS.map(({ n }) => {
+    const d = Math.max(0, (n[0] * L[0] + n[1] * L[1] + n[2] * L[2]) / len);
+    return Math.round((0.5 + 0.5 * d) * 25) / 25;
+  });
+}
 
-const VoxelSides = memo(function VoxelSides({
-  x,
-  y,
-  z,
-  c,
-  top,
-  right,
-  a,
-  ox,
-  oy,
-}: {
-  x: number;
-  y: number;
-  z: number;
-  c: string;
-  top: boolean;
-  right: boolean;
-  a: number;
-  ox: number;
-  oy: number;
-}) {
-  const s = SHADES[c];
-  const g = { a, ox, oy };
-  return (
-    <G>
-      {top ? (
-        <Polygon points={`${P(g, x, y, z + 1)} ${P(g, x + 1, y, z + 1)} ${P(g, x + 1, y + 1, z + 1)} ${P(g, x, y + 1, z + 1)}`} fill={s.top} stroke={s.edge} strokeWidth={0.5} />
-      ) : null}
-      {right ? (
-        <Polygon points={`${P(g, x + 1, y, z)} ${P(g, x + 1, y, z + 1)} ${P(g, x + 1, y + 1, z + 1)} ${P(g, x + 1, y + 1, z)}`} fill={s.right} stroke={s.edge} strokeWidth={0.5} />
-      ) : null}
-    </G>
-  );
-});
-
+/**
+ * Exposed, camera-facing faces only, painted back → front. Faces are grouped into non-overlapping
+ * layers and each layer is drawn as one <Path> per colour, so even big models stay at a few dozen
+ * SVG nodes while orbiting.
+ */
 const ModelLayer = memo(function ModelLayer({
-  voxels,
+  grid,
   version,
-  model,
+  orient,
+  camVersion,
   a,
-  ox,
-  oy,
+  cx,
+  cy,
   w,
   h,
 }: {
-  voxels: Map<string, Voxel>;
+  grid: Grid;
   version: number;
-  model: Model;
+  orient: Basis;
+  camVersion: number;
   a: number;
-  ox: number;
-  oy: number;
+  cx: number;
+  cy: number;
   w: number;
   h: number;
 }) {
-  void version; // the map is mutated in place; `version` tells memo when to redraw
-  const geom = { a, ox, oy };
-  const has = (x: number, y: number, z: number) => voxels.has(`${x},${y},${z}`);
-  const layers: ReactNode[] = [];
-  for (let y = model.depth - 1; y >= 0; y--) {
-    const sides: ReactNode[] = [];
-    const fronts: ReactNode[] = [];
-    for (let z = 0; z < model.h; z++)
-      for (let x = model.w - 1; x >= 0; x--) {
-        const v = voxels.get(`${x},${y},${z}`);
-        if (!v) continue;
-        const top = !has(x, y, z + 1);
-        const right = !has(x + 1, y, z);
-        if (top || right) sides.push(<VoxelSides key={`s${x},${y},${z}`} x={x} y={y} z={z} c={v.c} top={top} right={right} {...geom} />);
-        if (!has(x, y - 1, z)) fronts.push(<VoxelFront key={`f${x},${y},${z}`} x={x} y={y} z={z} c={v.c} {...geom} />);
-      }
-    layers.push(...sides, ...fronts);
+  void version; // grid is mutated in place; `version` tells memo when to redraw
+  void camVersion; // `orient` is replaced on every drag move; the counter keeps memo honest
+  const b = orient;
+  const faces = buildFaces(grid, b);
+  const layers = layerFaces(faces);
+  const light = lightIntensities(b);
+  const groups = new Map<string, { layer: number; fill: string; stroke: string; d: string[] }>();
+  for (let i = 0; i < faces.length; i++) {
+    const f = faces[i];
+    const base = PALETTE[grid.colors[f.color]];
+    const q = light[f.normal];
+    const k = `${layers[i]}|${base}|${q}`;
+    let gEntry = groups.get(k);
+    if (!gEntry) {
+      const s = shade(base, q);
+      gEntry = { layer: layers[i], fill: s.fill, stroke: s.stroke, d: [] };
+      groups.set(k, gEntry);
+    }
+    const p = f.pts;
+    gEntry.d.push(
+      `M${(cx + p[0] * a).toFixed(1)} ${(cy + p[1] * a).toFixed(1)}L${(cx + p[2] * a).toFixed(1)} ${(cy + p[3] * a).toFixed(1)}L${(cx + p[4] * a).toFixed(1)} ${(cy + p[5] * a).toFixed(1)}L${(cx + p[6] * a).toFixed(1)} ${(cy + p[7] * a).toFixed(1)}Z`,
+    );
   }
-  const span = (model.w + model.depth * DX) * geom.a;
+  const ordered = [...groups.values()].sort((x, y) => x.layer - y.layer);
+  const sw = Math.max(0.5, a * 0.055);
+  const shadowW = a * Math.max(grid.w, grid.d) * 0.62;
+  const nodes: ReactNode[] = ordered.map((gEntry, i) => (
+    <Path key={i} d={gEntry.d.join('')} fill={gEntry.fill} stroke={gEntry.stroke} strokeWidth={sw} strokeLinejoin="round" />
+  ));
   return (
-    <Svg width={w} height={h} style={StyleSheet.absoluteFill}>
-      <Ellipse cx={geom.ox + span / 2} cy={geom.oy + 7} rx={span * 0.5} ry={11} fill="rgba(0,0,0,0.32)" />
-      {layers}
+    <Svg width={w} height={h} style={StyleSheet.absoluteFill} pointerEvents="none">
+      <Ellipse cx={cx} cy={h - 18} rx={shadowW} ry={9} fill="rgba(0,0,0,0.3)" />
+      {nodes}
     </Svg>
   );
 });
@@ -138,7 +138,8 @@ const ModelLayer = memo(function ModelLayer({
 /* Pods, dock and grid                                                  */
 /* ------------------------------------------------------------------ */
 
-type PodState = 'live' | 'risk' | 'idle' | undefined;
+/** view = colour visible right now; live = on the model but out of view; risk = nothing to hit. */
+type PodState = 'view' | 'live' | 'risk' | 'idle' | undefined;
 
 /** Glossy dome-shaped cannon pod (60 × 60 viewBox) with an outlined ammo number. */
 const PodBody = memo(function PodBody({ color, ammo, size, recoil, state }: { color: string; ammo: number; size: number; recoil?: boolean; state?: PodState }) {
@@ -157,11 +158,12 @@ const PodBody = memo(function PodBody({ color, ammo, size, recoil, state }: { co
           <Stop offset="1" stopColor={darken(base, 0.25)} />
         </LinearGradient>
       </Defs>
-      {state === 'live' ? <Ellipse cx={30} cy={56.5} rx={27} ry={3.6} fill="#4BE08A" opacity={0.85} /> : null}
+      {state === 'view' ? <Ellipse cx={30} cy={55.5} rx={29} ry={4.6} fill="#4BE08A" /> : null}
+      {state === 'live' ? <Ellipse cx={30} cy={56.5} rx={26} ry={3.4} fill="#4BE08A" opacity={0.45} /> : null}
       {state === 'risk' ? <Ellipse cx={30} cy={56.5} rx={27} ry={3.6} fill="#FF5A5A" opacity={0.7} /> : null}
       <Rect x={23} y={recoil ? 6 : 2} width={14} height={11} rx={3.5} fill={darken(base, 0.35)} stroke={outline} strokeWidth={1} />
       <Rect x={25.5} y={recoil ? 7 : 3} width={4} height={8} rx={2} fill={lighten(base, 0.2)} opacity={0.5} />
-      <Path d="M6 50 Q6 12 30 10 Q54 12 54 50 Q54 56 48 56 H12 Q6 56 6 50 Z" fill={`url(#${gid})`} stroke={outline} strokeWidth={1.4} />
+      <Path d="M6 50 Q6 12 30 10 Q54 12 54 50 Q54 56 48 56 H12 Q6 56 6 50 Z" fill={`url(#${gid})`} stroke={state === 'view' ? '#4BE08A' : outline} strokeWidth={state === 'view' ? 2.6 : 1.4} />
       <Path d="M8 47 H52 Q52 54 47 54.5 H13 Q8 54 8 47 Z" fill={darken(base, 0.18)} opacity={0.75} />
       <Ellipse cx={20} cy={22} rx={8} ry={4.6} fill="#FFFFFF" opacity={0.5} transform="rotate(-25 20 22)" />
       <SvgText x={30} y={42} fontSize={fs} fontWeight="900" fontFamily="Arial" textAnchor="middle" fill={outline} stroke={outline} strokeWidth={5} strokeLinejoin="round">
@@ -219,14 +221,14 @@ const StageBackdrop = memo(function StageBackdrop({ w, h }: { w: number; h: numb
   );
 });
 
-function DockedPod({ pod, size, recoil, idle }: { pod: Pod; size: number; recoil: boolean; idle: boolean }) {
+function DockedPod({ pod, size, recoil, state }: { pod: Pod; size: number; recoil: boolean; state: PodState }) {
   const pop = useRef(new Animated.Value(0.4)).current;
   useEffect(() => {
     Animated.spring(pop, { toValue: 1, useNativeDriver: true, speed: 18, bounciness: 12 }).start();
   }, [pop]);
   return (
     <Animated.View style={{ transform: [{ scale: pop }] }}>
-      <PodBody color={pod.color} ammo={pod.ammo} size={size} recoil={recoil} state={idle ? 'idle' : undefined} />
+      <PodBody color={pod.color} ammo={pod.ammo} size={size} recoil={recoil} state={state} />
     </Animated.View>
   );
 }
@@ -246,26 +248,27 @@ const Star = memo(function Star({ size }: { size: number }) {
 });
 
 /**
- * Front-row pods show their state at a glance: green base glow = has a reachable target now;
- * red base glow + "!" = can't fire yet and the dock is nearly full (docking it risks a jam).
+ * Front-row pods show their state at a glance: bright green = that colour is in view right now;
+ * soft green = it's on the model, rotate to find it; red = nothing of that colour can be hit.
  */
 const PodGrid = memo(function PodGrid({
   cols,
   version,
   size,
-  live,
-  risky,
+  inView,
+  onModel,
   onTap,
 }: {
   cols: Pod[][];
   version: number;
   size: number;
-  live: string;
-  risky: boolean;
+  inView: string;
+  onModel: string;
   onTap: (c: number) => void;
 }) {
   void version;
-  const liveSet = new Set(live.split(','));
+  const viewSet = new Set(inView.split(','));
+  const modelSet = new Set(onModel.split(','));
   return (
     <View style={styles.grid}>
       {cols.map((col, ci) => (
@@ -274,23 +277,17 @@ const PodGrid = memo(function PodGrid({
             const pod = col[ri];
             if (!pod) return <View key={`e${ri}`} style={[styles.emptyCell, { width: size, height: size }]} />;
             const front = ri === 0;
-            const isLive = front && liveSet.has(pod.color);
-            const state: PodState = front ? (isLive ? 'live' : risky ? 'risk' : undefined) : undefined;
+            const state: PodState = front ? (viewSet.has(pod.color) ? 'view' : modelSet.has(pod.color) ? 'live' : 'risk') : undefined;
             return (
               <Pressable
                 key={pod.id}
                 disabled={!front}
                 onPress={() => onTap(ci)}
                 accessibilityRole="button"
-                accessibilityLabel={`${pod.color} pod with ${pod.ammo} shots${front ? (isLive ? ', can fire' : ', nothing to hit yet') : ' (blocked)'}`}
-                style={{ opacity: front ? 1 : 0.5, transform: [{ scale: front ? 1 : 0.9 }, { translateY: isLive ? -2 : 0 }] }}
+                accessibilityLabel={`${pod.color} pod with ${pod.ammo} shots${front ? (state === 'view' ? ', target in view' : state === 'live' ? ', rotate to find its colour' : ', nothing to hit') : ' (blocked)'}`}
+                style={{ opacity: front ? 1 : 0.5, transform: [{ scale: front ? 1 : 0.9 }, { translateY: state === 'view' ? -3 : 0 }] }}
               >
                 <PodBody color={pod.color} ammo={pod.ammo} size={size} state={state} />
-                {state === 'risk' ? (
-                  <View style={styles.riskBadge}>
-                    <Text style={styles.riskText}>!</Text>
-                  </View>
-                ) : null}
               </Pressable>
             );
           })}
@@ -308,28 +305,60 @@ type World = ReturnType<typeof createWorld>;
 
 function createWorld(model: Model, level: number, attempt: number) {
   return {
-    voxels: new Map(model.voxels.map((v) => [key(v), v] as const)),
+    grid: makeGrid(model.w, model.depth, model.h, model.voxels),
     cols: solvableDeal(model, level, attempt),
     dock: Array<DockPod | null>(DOCK_SIZE).fill(null),
     shots: [] as Shot[],
     bits: [] as Bit[],
-    targeted: new Set<string>(),
+    targeted: new Set<number>(),
+    /** Free trackball orientation (no pitch clamps — the model can tumble all the way round). */
+    cam: basis(DEFAULT_CAMERA) as Basis,
+    camVersion: 0,
+    lastDrag: { dx: 0, dy: 0 },
+    dragged: false,
     t: 0,
     version: 0,
     gridVersion: 0,
-    live: '',
-    liveVersion: -1,
+    /** Cached camera visibility (recomputed when the model or camera changes). */
+    vis: new Set<number>(),
+    visKey: '',
+    /** Colours with at least one surface cube (recomputed per model change). */
+    onModel: '',
+    onModelVersion: -1,
     ended: false,
   };
+}
+
+function refreshCaches(s: World) {
+  const key = `${s.version}|${s.camVersion}`;
+  if (s.visKey !== key) {
+    s.vis = visibleCells(s.grid, s.cam);
+    s.visKey = key;
+  }
+  if (s.onModelVersion !== s.version) {
+    const g = s.grid;
+    const set = new Set<string>();
+    for (let idx = 0; idx < g.cells.length; idx++) {
+      if (!g.cells[idx]) continue;
+      const c = g.colors[g.cells[idx] - 1];
+      if (set.has(c)) continue;
+      const [x, y, z] = coords(g, idx);
+      if (isExposed(g, x, y, z)) set.add(c);
+    }
+    s.onModel = [...set].sort().join(',');
+    s.onModelVersion = s.version;
+  }
 }
 
 function Board({
   level,
   attempt,
+  paused,
   onEnd,
 }: {
   level: number;
   attempt: number;
+  paused: boolean;
   onEnd: (won: boolean, cubes: number) => void;
 }) {
   const model = MODELS[level];
@@ -346,32 +375,38 @@ function Board({
   const gridH = ROWS * cell + (ROWS - 1) * 6 + 16;
   const slot = Math.min(60, (W - 24 - GAP * (DOCK_SIZE - 1)) / DOCK_SIZE);
   const dockH = slot + 18;
-  const modelH = Math.max(120, size.h - gridH - dockH - 8);
+  const modelH = Math.max(140, size.h - gridH - dockH - 8);
   const dockX0 = (W - (DOCK_SIZE * slot + (DOCK_SIZE - 1) * GAP)) / 2;
   const slotCenter = (i: number) => ({ x: dockX0 + i * (slot + GAP) + slot / 2, y: modelH + 9 + slot * 0.2 });
 
-  const spanW = model.w + model.depth * DX;
-  const spanH = model.h + model.depth * DY;
-  const a = W ? Math.min((W * 0.86) / spanW, ((modelH - 28) * 0.92) / spanH) : 1;
-  // Z=0, Y=0 is the lowest screen point; centre the whole projected span inside the model area.
-  const geom: Geom = { a, ox: (W - spanW * a) / 2, oy: (modelH - 14 + spanH * a) / 2 };
-  const cubeCenter = (v: Voxel) => ({ x: geom.ox + (v.x + 0.5) * a + v.y * a * DX, y: geom.oy - (v.z + 0.5) * a - v.y * a * DY });
+  // Zoom so the model never clips while orbiting.
+  const R = boundRadius(s.grid);
+  // The bounding sphere is conservative (box corners rarely all line up), so zoom in a touch.
+  const a = W ? (Math.min(W * 0.96, modelH - 20) / (2 * R)) * 1.12 : 1;
+  const mcx = W / 2;
+  const mcy = (modelH - 10) / 2;
+  const toScreen = (b: Basis, idx: number) => {
+    const [x, y, z] = coords(s.grid, idx);
+    const p = projectCell(s.grid, b, x, y, z);
+    return { x: mcx + p.sx * a, y: mcy + p.sy * a, depth: p.depth };
+  };
 
   useGameLoop((dt) => {
     const s = world.current!;
     s.t += dt;
+    const b = s.cam;
     let landed = 0;
     s.shots = s.shots.filter((sh) => {
       if (s.t - sh.t0 < FLIGHT) return true;
-      const v = s.voxels.get(sh.k);
-      if (v) {
-        s.voxels.delete(sh.k);
+      if (s.grid.cells[sh.idx]) {
+        const at = toScreen(b, sh.idx);
+        removeCell(s.grid, sh.idx);
         landed++;
         if (s.bits.length < 120)
           for (let i = 0; i < 3; i++)
-            s.bits.push({ x: sh.tx, y: sh.ty, vx: (Math.random() - 0.5) * 160, vy: -60 - Math.random() * 120, color: PALETTE[sh.color], t0: s.t, s: a * (0.35 + Math.random() * 0.3) });
+            s.bits.push({ x: at.x, y: at.y, vx: (Math.random() - 0.5) * 170, vy: -60 - Math.random() * 130, color: PALETTE[sh.color], t0: s.t, s: a * (0.35 + Math.random() * 0.3) });
       }
-      s.targeted.delete(sh.k);
+      s.targeted.delete(sh.idx);
       return false;
     });
     if (landed) {
@@ -379,38 +414,38 @@ function Board({
       haptics.soft();
       playSound('pop', { volume: 0.3, throttleMs: 60 });
     }
-    s.bits = s.bits.filter((b) => s.t - b.t0 < 0.55);
-    for (const b of s.bits) {
-      b.x += b.vx * dt;
-      b.y += b.vy * dt;
-      b.vy += 520 * dt;
+    s.bits = s.bits.filter((bit) => s.t - bit.t0 < 0.55);
+    for (const bit of s.bits) {
+      bit.x += bit.vx * dt;
+      bit.y += bit.vy * dt;
+      bit.vy += 520 * dt;
     }
 
-    // Docked pods fire at reachable cubes of their colour (front layer first, then nearest).
+    refreshCaches(s);
+
+    // Docked pods fire only at cubes of their colour that the camera can see (closest first).
     s.dock.forEach((p, i) => {
       if (!p) return;
       p.cd -= dt;
       if (p.ammo <= 0 || p.cd > 0) return;
-      const targets = reachableOfColor(s.voxels, p.color, s.targeted);
-      if (!targets.length) return;
       const from = slotCenter(i);
-      let best = targets[0];
+      let best = -1;
       let bestScore = Infinity;
-      for (const v of targets) {
-        const c = cubeCenter(v);
-        const score = v.y * 10000 + Math.abs(c.x - from.x) + (from.y - c.y) * 0.5;
+      for (const idx of s.vis) {
+        if (s.targeted.has(idx) || colorAt(s.grid, idx) !== p.color) continue;
+        const c = toScreen(b, idx);
+        const score = -c.depth * 1000 + Math.abs(c.x - from.x) + (from.y - c.y) * 0.3;
         if (score < bestScore) {
           bestScore = score;
-          best = v;
+          best = idx;
         }
       }
-      const k = key(best);
-      const to = cubeCenter(best);
-      s.targeted.add(k);
+      if (best < 0) return;
+      s.targeted.add(best);
       p.ammo--;
       p.cd = FIRE_INTERVAL;
       p.firedAt = s.t;
-      s.shots.push({ k, color: p.color, t0: s.t, fx: from.x, fy: from.y, tx: to.x, ty: to.y });
+      s.shots.push({ idx: best, color: p.color, t0: s.t, slot: i });
       playSound('shoot', { volume: 0.12, throttleMs: 70 });
     });
     s.dock = s.dock.map((p) => {
@@ -422,23 +457,45 @@ function Board({
     });
 
     if (s.ended) return;
-    if (s.voxels.size === 0 && s.shots.length === 0) {
+    if (s.grid.count === 0 && s.shots.length === 0) {
       s.ended = true;
       setTimeout(() => onEnd(true, model.voxels.length), 350);
-    } else if (s.shots.length === 0 && s.dock.every((p) => p && reachableOfColor(s.voxels, p.color).length === 0)) {
-      s.ended = true;
-      haptics.error();
-      setTimeout(() => onEnd(false, model.voxels.length - s.voxels.size), 500);
+    } else if (s.shots.length === 0 && s.dock.every((p) => p !== null)) {
+      // Jam: all 5 slots full and none of the docked colours is left anywhere on the model's surface.
+      const onModel = new Set(s.onModel.split(','));
+      if (s.dock.every((p) => !onModel.has(p!.color))) {
+        s.ended = true;
+        haptics.error();
+        setTimeout(() => onEnd(false, model.voxels.length - s.grid.count), 500);
+      }
     }
-  }, size.w > 0);
+  }, size.w > 0 && !paused);
 
-  // Colours that can be hit right now (recomputed only when the model changes).
-  if (s.liveVersion !== s.version) {
-    const live = new Set<string>();
-    for (const c of Object.keys(PALETTE)) if (reachableOfColor(s.voxels, c).length) live.add(c);
-    s.live = [...live].sort().join(',');
-    s.liveVersion = s.version;
-  }
+  // Drag anywhere on the model stage to orbit the camera.
+  const pan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: () => true,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          const w = world.current!;
+          w.lastDrag = { dx: 0, dy: 0 };
+        },
+        onPanResponderMove: (_, g) => {
+          const w = world.current!;
+          // Incremental trackball: rotate by the delta since the previous move event.
+          const ddx = g.dx - w.lastDrag.dx;
+          const ddy = g.dy - w.lastDrag.dy;
+          w.lastDrag = { dx: g.dx, dy: g.dy };
+          if (!ddx && !ddy) return;
+          w.cam = orbit(w.cam, ddx * ROTATE_SPEED, ddy * ROTATE_SPEED);
+          w.camVersion++;
+          if (!w.dragged && Math.hypot(g.dx, g.dy) > 8) w.dragged = true;
+        },
+      }),
+    [],
+  );
 
   // Stable identity so the memoized grid only redraws when `gridVersion` changes.
   const deploy = useCallback(
@@ -463,9 +520,17 @@ function Board({
     [shake],
   );
 
-  const pct = 1 - s.voxels.size / model.voxels.length;
-  const liveSet = s.live.split(',');
-  const freeSlots = s.dock.filter((p) => p === null).length;
+  refreshCaches(s);
+  const b = s.cam;
+  const inViewSet = new Set<string>();
+  for (const idx of s.vis) {
+    const c = colorAt(s.grid, idx);
+    if (c) inViewSet.add(c);
+  }
+  const inView = [...inViewSet].sort().join(',');
+  const onModelSet = new Set(s.onModel.split(','));
+  const pct = 1 - s.grid.count / model.voxels.length;
+  const waiting = s.dock.some((p) => p && !inViewSet.has(p.color) && onModelSet.has(p.color));
 
   return (
     <View style={{ flex: 1 }}>
@@ -474,58 +539,69 @@ function Board({
         progress={pct}
         right={
           <View style={styles.cubesPill}>
-            <Text style={styles.cubesText}>{s.voxels.size}</Text>
+            <Text style={styles.cubesText}>{s.grid.count}</Text>
             <Text style={styles.cubesLabel}>cubes</Text>
           </View>
         }
       />
-    <View style={{ flex: 1 }} onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
-      {W ? (
-        <>
-          <View style={{ height: modelH }}>
-            <StageBackdrop w={W} h={modelH} />
-            <ModelLayer voxels={s.voxels} version={s.version} model={model} a={geom.a} ox={geom.ox} oy={geom.oy} w={W} h={modelH} />
-          </View>
-
-          {/* 5-slot recessed dock tray */}
-          <Animated.View style={[styles.dock, { height: dockH, transform: [{ translateX: shake }] }]}>
-            {s.dock.map((p, i) => {
-              const idle = !!p && !liveSet.includes(p.color);
-              return (
-                <View key={i} style={[styles.slot, { width: slot, height: slot }, idle && styles.slotIdle]}>
-                  {p ? <DockedPod key={p.id} pod={p} size={slot - 6} recoil={s.t - p.firedAt < 0.05} idle={idle} /> : <Star size={slot * 0.62} />}
+      <View style={{ flex: 1 }} onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
+        {W ? (
+          <>
+            <View style={{ height: modelH }} {...pan.panHandlers}>
+              <StageBackdrop w={W} h={modelH} />
+              <ModelLayer grid={s.grid} version={s.version} orient={s.cam} camVersion={s.camVersion} a={a} cx={mcx} cy={mcy} w={W} h={modelH} />
+              {!s.dragged ? (
+                <View pointerEvents="none" style={styles.hintPill}>
+                  <Text style={styles.hintText}>↻ Drag to rotate</Text>
                 </View>
-              );
-            })}
-          </Animated.View>
+              ) : waiting ? (
+                <View pointerEvents="none" style={[styles.hintPill, { backgroundColor: 'rgba(75,224,138,0.9)' }]}>
+                  <Text style={[styles.hintText, { color: '#0B3D24' }]}>↻ Rotate to bring docked colours into view</Text>
+                </View>
+              ) : null}
+            </View>
 
-          {/* 5 × 3 pod grid: only the front row (top) can be tapped */}
-          <PodGrid cols={s.cols} version={s.gridVersion} size={cell} live={s.live} risky={freeSlots <= 2} onTap={deploy} />
+            {/* 5-slot recessed dock tray */}
+            <Animated.View style={[styles.dock, { height: dockH, transform: [{ translateX: shake }] }]}>
+              {s.dock.map((p, i) => {
+                const state: PodState = p ? (inViewSet.has(p.color) ? undefined : onModelSet.has(p.color) ? 'live' : 'risk') : undefined;
+                return (
+                  <View key={i} style={[styles.slot, { width: slot, height: slot }, state === 'live' && styles.slotWait, state === 'risk' && styles.slotIdle]}>
+                    {p ? <DockedPod key={p.id} pod={p} size={slot - 6} recoil={s.t - p.firedAt < 0.05} state={state} /> : <Star size={slot * 0.62} />}
+                  </View>
+                );
+              })}
+            </Animated.View>
 
-          {/* Shots & debris */}
-          <Svg pointerEvents="none" width={W} height={size.h} style={StyleSheet.absoluteFill}>
-            {s.shots.map((sh, i) => {
-              const k = Math.min(1, (s.t - sh.t0) / FLIGHT);
-              const x = sh.fx + (sh.tx - sh.fx) * k;
-              const y = sh.fy + (sh.ty - sh.fy) * k;
-              const px = sh.fx + (sh.tx - sh.fx) * Math.max(0, k - 0.25);
-              const py = sh.fy + (sh.ty - sh.fy) * Math.max(0, k - 0.25);
-              const c = PALETTE[sh.color];
-              return (
-                <G key={i}>
-                  <Line x1={px} y1={py} x2={x} y2={y} stroke={c} strokeWidth={3} strokeLinecap="round" opacity={0.55} />
-                  <Rect x={x - 4} y={y - 4} width={8} height={8} rx={2} fill={c} stroke={darken(c, 0.35)} strokeWidth={1.2} />
-                </G>
-              );
-            })}
-            {s.bits.map((b, i) => {
-              const k = (s.t - b.t0) / 0.55;
-              return <Rect key={`b${i}`} x={b.x - b.s / 2} y={b.y - b.s / 2} width={b.s} height={b.s} fill={b.color} stroke={darken(b.color, 0.3)} strokeWidth={0.6} opacity={1 - k} />;
-            })}
-          </Svg>
-        </>
-      ) : null}
-    </View>
+            {/* 5 × 3 pod grid: only the front row (top) can be tapped */}
+            <PodGrid cols={s.cols} version={s.gridVersion} size={cell} inView={inView} onModel={s.onModel} onTap={deploy} />
+
+            {/* Shots & debris */}
+            <Svg pointerEvents="none" width={W} height={size.h} style={StyleSheet.absoluteFill}>
+              {s.shots.map((sh, i) => {
+                const k = Math.min(1, (s.t - sh.t0) / FLIGHT);
+                const from = slotCenter(sh.slot);
+                const to = toScreen(b, sh.idx);
+                const x = from.x + (to.x - from.x) * k;
+                const y = from.y + (to.y - from.y) * k;
+                const px = from.x + (to.x - from.x) * Math.max(0, k - 0.25);
+                const py = from.y + (to.y - from.y) * Math.max(0, k - 0.25);
+                const c = PALETTE[sh.color];
+                return (
+                  <G key={i}>
+                    <Line x1={px} y1={py} x2={x} y2={y} stroke={c} strokeWidth={3} strokeLinecap="round" opacity={0.55} />
+                    <Rect x={x - 4} y={y - 4} width={8} height={8} rx={2} fill={c} stroke={darken(c, 0.35)} strokeWidth={1.2} />
+                  </G>
+                );
+              })}
+              {s.bits.map((bit, i) => {
+                const k = (s.t - bit.t0) / 0.55;
+                return <Rect key={`b${i}`} x={bit.x - bit.s / 2} y={bit.y - bit.s / 2} width={bit.s} height={bit.s} fill={bit.color} stroke={darken(bit.color, 0.3)} strokeWidth={0.6} opacity={1 - k} />;
+              })}
+            </Svg>
+          </>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -534,26 +610,33 @@ function Board({
 /* Screen                                                              */
 /* ------------------------------------------------------------------ */
 
-export default function VoxelGame() {
+export default function VoxelGame({ initialLevel }: GameProps) {
   const progress = useProgress(ID);
-  const [level, setLevel] = useState(() => Math.min(progress.level, MODELS.length - 1));
+  useThemeMode(); // scene art is fixed; overlays/modals read theme tokens at render
+  const [level, setLevel] = useState(() => Math.min(initialLevel ?? progress.level, MODELS.length - 1));
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<null | { won: boolean; cubes: number }>(null);
+  const [paused, setPaused] = useState(false);
+  const fails = useRef(0);
   const model = MODELS[level];
 
-  const restart = () => {
+  const restart = (countFail = true) => {
+    if (countFail && !result?.won) fails.current += 1;
     setResult(null);
     setAttempt((a) => a + 1);
   };
   const goLevel = (lv: number) => {
+    fails.current = 0;
     setLevel(lv);
-    restart();
+    setResult(null);
+    setAttempt((a) => a + 1);
   };
   const onEnd = (won: boolean, cubes: number) => {
     setResult({ won, cubes });
     if (won) {
       playSound('win');
-      recordWin(ID, { unlockLevel: Math.min(level + 1, MODELS.length - 1), score: level + 1 });
+      recordWin(ID, { unlockLevel: level + 1, score: level + 1 });
+      recordLevelStars(ID, level, 3 - Math.min(2, fails.current));
     } else playSound('lose');
   };
 
@@ -566,11 +649,14 @@ export default function VoxelGame() {
           title="Voxel Smash"
           subtitle={`${model.emoji} ${model.name}`}
           right={<IconPill dark glyph="↻" label="Restart stage" onPress={() => restart()} />}
+          help={HELP.voxel}
+          onHelpToggle={setPaused}
         />
       }
     >
-      <LevelDots count={MODELS.length} current={level} unlocked={progress.level} onPick={goLevel} accent={colors.purple} dark />
-      <Board key={`${level}:${attempt}`} level={level} attempt={attempt} onEnd={onEnd} />
+      {/* Horizontal drags rotate the model, so disable the edge-swipe back gesture. */}
+      <Stack.Screen options={{ gestureEnabled: false }} />
+      <Board key={`${level}:${attempt}`} level={level} attempt={attempt} paused={paused} onEnd={onEnd} />
 
       <ResultOverlay
         visible={result !== null}
@@ -579,7 +665,7 @@ export default function VoxelGame() {
         message={
           result?.won
             ? `${model.name} is rubble.`
-            : 'All 5 dock slots hold pods with nothing to hit. Peel the outer colours first, and only dock what can fire.'
+            : 'All 5 dock slots hold colours that are no longer on the model. Only dock pods whose colour is still showing.'
         }
         stats={[
           { label: 'Cubes', value: result?.cubes ?? 0 },
@@ -599,6 +685,16 @@ const styles = StyleSheet.create({
   cubesPill: { flexDirection: 'row', alignItems: 'baseline', gap: 4, backgroundColor: 'rgba(0,0,0,0.35)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.pill },
   cubesText: { color: '#FFFFFF', fontWeight: '900', fontSize: 15 },
   cubesLabel: { color: 'rgba(255,255,255,0.65)', fontWeight: '800', fontSize: 11 },
+  hintPill: {
+    position: 'absolute',
+    bottom: 6,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(0,0,0,0.55)',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+  },
+  hintText: { color: '#FFFFFF', fontWeight: '800', fontSize: 12 },
   dock: {
     flexDirection: 'row',
     justifyContent: 'center',
@@ -620,21 +716,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  slotWait: { borderColor: '#4BE08A', borderBottomColor: '#4BE08A', borderStyle: 'dashed' },
   slotIdle: { borderColor: '#FF5A5A', borderBottomColor: '#FF5A5A' },
   grid: { flexDirection: 'row', justifyContent: 'center', gap: GAP, paddingTop: 10, paddingBottom: 6 },
   emptyCell: { borderRadius: radius.md, borderWidth: 2, borderColor: '#3A3E4B', borderStyle: 'dashed' },
-  riskBadge: {
-    position: 'absolute',
-    top: -3,
-    right: -3,
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: '#FF5A5A',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  riskText: { color: '#FFFFFF', fontWeight: '900', fontSize: 11, marginTop: -1 },
 });

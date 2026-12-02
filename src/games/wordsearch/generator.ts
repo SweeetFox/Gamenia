@@ -19,6 +19,19 @@ export const THEMES: Theme[] = [
   { name: 'Big City', emoji: '🏙️', words: ['TAXI', 'BRIDGE', 'TOWER', 'PARK', 'SUBWAY', 'MUSEUM', 'STREET', 'CAFE'] },
   { name: 'Campout', emoji: '🏕️', words: ['TENT', 'CAMPFIRE', 'LANTERN', 'HIKING', 'CANOE', 'FOREST', 'MAP', 'TRAIL'] },
   { name: 'Science Lab', emoji: '🔬', words: ['ATOM', 'ENERGY', 'GRAVITY', 'MAGNET', 'LASER', 'PRISM', 'OXYGEN', 'FOSSIL'] },
+  { name: 'Bug Hunt', emoji: '🐞', words: ['BEETLE', 'CRICKET', 'MANTIS', 'HORNET', 'FIREFLY', 'MOTH', 'ANT', 'FLEA'] },
+  { name: 'Castle Keep', emoji: '🏰', words: ['KNIGHT', 'TOWER', 'MOAT', 'DRAGON', 'THRONE', 'SHIELD', 'BANNER', 'CROWN'] },
+  { name: 'Sweet Treats', emoji: '🧁', words: ['CUPCAKE', 'COOKIE', 'FUDGE', 'DONUT', 'TOFFEE', 'PUDDING', 'CANDY', 'PIE'] },
+  { name: 'Busy Workers', emoji: '👷', words: ['DOCTOR', 'PILOT', 'BAKER', 'FARMER', 'TEACHER', 'NURSE', 'CHEF', 'JUDGE'] },
+  { name: 'Treasure Gems', emoji: '💎', words: ['DIAMOND', 'RUBY', 'EMERALD', 'PEARL', 'OPAL', 'TOPAZ', 'JADE', 'AMBER'] },
+  { name: 'Road Trip', emoji: '🚗', words: ['SUITCASE', 'TICKET', 'PASSPORT', 'HOTEL', 'BEACH', 'CAMERA', 'ROUTE', 'MOTEL'] },
+  { name: 'Farm Life', emoji: '🐄', words: ['TRACTOR', 'BARN', 'CHICKEN', 'HAY', 'PIGLET', 'FENCE', 'HARVEST', 'GOAT'] },
+  { name: 'Dino Dig', emoji: '🦖', words: ['RAPTOR', 'TREX', 'BONES', 'CLAW', 'JURASSIC', 'TAIL', 'EGG', 'EXTINCT'] },
+  { name: 'Winter Fun', emoji: '⛄', words: ['SNOWMAN', 'SLED', 'MITTENS', 'ICICLE', 'SKATES', 'SCARF', 'COCOA', 'IGLOO'] },
+  { name: 'Pirate Cove', emoji: '🏴‍☠️', words: ['PARROT', 'ANCHOR', 'CANNON', 'TREASURE', 'ISLAND', 'PLANK', 'MAST', 'GOLD'] },
+  { name: 'Art Studio', emoji: '🎨', words: ['PAINT', 'BRUSH', 'EASEL', 'CANVAS', 'SKETCH', 'CRAYON', 'COLOR', 'CLAY'] },
+  { name: 'Bird Watch', emoji: '🐦', words: ['ROBIN', 'EAGLE', 'OWL', 'PENGUIN', 'FALCON', 'PIGEON', 'HERON', 'SWAN'] },
+  { name: 'Magic Show', emoji: '🎩', words: ['WAND', 'RABBIT', 'CARDS', 'CAPE', 'POTION', 'SPELL', 'TRICK', 'WIZARD'] },
 ];
 
 const DIRS_EASY = [

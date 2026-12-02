@@ -2,11 +2,13 @@ import { Stack } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, PanResponder, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Line } from 'react-native-svg';
-import { GameHeader, GameScreen, LevelDots, ResultOverlay, useToast } from '@/design/components';
+import { GameHeader, GameScreen, ResultOverlay, useToast } from '@/design/components';
 import { haptics } from '@/design/haptics';
 import { playSound } from '@/design/sound';
 import { colors, radius } from '@/design/theme';
-import { recordWin, useProgress } from '@/storage/store';
+import type { GameProps } from '@/games';
+import { HELP } from '@/games/help';
+import { recordLevelStars, recordWin, useProgress, useThemeMode } from '@/storage/store';
 import { cellsBetween, generateGrid, snapLine, THEMES, type Cell } from './generator';
 
 const ID = 'wordsearch';
@@ -25,19 +27,21 @@ function WordChip({ word, found, color }: { word: string; found: boolean; color?
     <Animated.View
       style={[
         styles.chip,
+        { backgroundColor: colors.card, borderColor: colors.line },
         found && { backgroundColor: color, borderColor: color },
         { transform: [{ scale: pop.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 1.15, 1] }) }] },
       ]}
     >
-      <Text style={[styles.chipText, found && { color: '#fff', textDecorationLine: 'line-through' }]}>{word}</Text>
+      <Text style={[styles.chipText, { color: colors.ink }, found && { color: '#fff', textDecorationLine: 'line-through' }]}>{word}</Text>
     </Animated.View>
   );
 }
 
-export default function WordSearchGame() {
+export default function WordSearchGame({ initialLevel }: GameProps) {
   const progress = useProgress(ID);
+  const screenBg = useThemeMode() === 'dark' ? '#0C1828' : '#EEF8FF';
   const { width } = useWindowDimensions();
-  const [level, setLevel] = useState(() => Math.min(progress.level, LEVELS - 1));
+  const [level, setLevel] = useState(() => Math.min(initialLevel ?? progress.level, LEVELS - 1));
   const grid = useMemo(() => generateGrid(level), [level]);
   const theme = THEMES[level % THEMES.length];
   const [found, setFound] = useState<Found[]>([]);
@@ -80,7 +84,8 @@ export default function WordSearchGame() {
       haptics.success();
       playSound('success');
       if (next.length === g.placements.length) {
-        recordWin(ID, { unlockLevel: Math.min(level + 1, LEVELS - 1), score: level + 1 });
+        recordWin(ID, { unlockLevel: level + 1, score: level + 1 });
+        recordLevelStars(ID, level, 3);
       } else toast.show(`${hit.word}!`, colors.green, 700);
     } else if (word.length > 2) {
       haptics.light();
@@ -138,16 +143,15 @@ export default function WordSearchGame() {
   const done = found.length === grid.placements.length;
 
   return (
-    <GameScreen bg="#EEF8FF" header={<GameHeader title="Word Search" subtitle={`Level ${level + 1} of ${LEVELS}`} />}>
+    <GameScreen bg={screenBg} header={<GameHeader title="Word Search" subtitle={`Level ${level + 1} of ${LEVELS}`} help={HELP.wordsearch} />}>
       {/* Disable the edge-swipe back gesture so diagonal drags near the edge don't leave the game. */}
       <Stack.Screen options={{ gestureEnabled: false }} />
       <View style={{ alignItems: 'center', paddingHorizontal: 14 }}>
-        <LevelDots count={LEVELS} current={level} unlocked={progress.level} onPick={goLevel} accent={colors.blue} />
-        <View style={[styles.themeCard, { width: boardW + 12 }]}>
+        <View style={[styles.themeCard, { width: boardW + 12, backgroundColor: colors.card, borderColor: colors.line }]}>
           <Text style={{ fontSize: 26 }}>{theme.emoji}</Text>
           <View style={{ marginLeft: 10 }}>
             <Text style={styles.themeLabel}>THEME</Text>
-            <Text style={styles.themeName}>{theme.name}</Text>
+            <Text style={[styles.themeName, { color: colors.ink }]}>{theme.name}</Text>
           </View>
           <View style={{ flex: 1 }} />
           <Text style={styles.count}>
@@ -155,7 +159,7 @@ export default function WordSearchGame() {
           </Text>
         </View>
 
-        <View style={styles.board}>
+        <View style={[styles.board, { backgroundColor: colors.card, borderColor: colors.line }]}>
           <View style={{ width: boardW, height: boardW }} {...responder.panHandlers}>
             <View pointerEvents="none" style={StyleSheet.absoluteFill}>
               <Svg width={boardW} height={boardW}>
@@ -250,27 +254,23 @@ const styles = StyleSheet.create({
   themeCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#fff',
     borderRadius: radius.lg,
     padding: 12,
     marginTop: 10,
     borderWidth: 2,
-    borderColor: colors.line,
   },
   themeLabel: { fontSize: 10, fontWeight: '900', color: colors.blue, letterSpacing: 1 },
-  themeName: { fontSize: 18, fontWeight: '900', color: colors.ink },
+  themeName: { fontSize: 18, fontWeight: '900' },
   count: { fontSize: 18, fontWeight: '900', color: colors.blue },
   board: {
     marginTop: 12,
-    backgroundColor: '#fff',
     borderRadius: radius.lg,
     padding: 4,
     borderWidth: 2,
-    borderColor: colors.line,
     borderBottomWidth: 5,
   },
   wordList: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 6, marginTop: 14 },
-  chip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 2, borderColor: colors.line, backgroundColor: '#fff' },
-  chipText: { fontWeight: '900', fontSize: 12, color: colors.ink, letterSpacing: 0.5 },
+  chip: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, borderWidth: 2 },
+  chipText: { fontWeight: '900', fontSize: 12, letterSpacing: 0.5 },
   preview: { marginTop: 10, fontWeight: '900', fontSize: 18, color: colors.blue, letterSpacing: 2 },
 });

@@ -85,4 +85,124 @@ export const PUZZLES: Puzzle[] = [
       { tier: 3, title: 'Things with shells', words: ['EGG', 'TURTLE', 'SNAIL', 'TACO'] },
     ],
   },
+  {
+    groups: [
+      { tier: 0, title: 'Farm animals', words: ['COW', 'PIG', 'GOAT', 'SHEEP'] },
+      { tier: 1, title: 'Vegetables', words: ['CARROT', 'ONION', 'LEEK', 'CELERY'] },
+      { tier: 2, title: 'Board games', words: ['MONOPOLY', 'RISK', 'CLUE', 'SORRY'] },
+      { tier: 3, title: '___cracker', words: ['NUT', 'FIRE', 'WISE', 'SAFE'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Bodies of water', words: ['LAKE', 'RIVER', 'POND', 'STREAM'] },
+      { tier: 1, title: 'Footwear', words: ['BOOT', 'SANDAL', 'SNEAKER', 'SLIPPER'] },
+      { tier: 2, title: 'Things you draw', words: ['BATH', 'SWORD', 'BREATH', 'CURTAIN'] },
+      { tier: 3, title: '___fly', words: ['BUTTER', 'DRAGON', 'HOUSE', 'FRUIT'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Months', words: ['MAY', 'JUNE', 'MARCH', 'AUGUST'] },
+      { tier: 1, title: 'Pasta shapes', words: ['PENNE', 'FUSILLI', 'ORZO', 'RIGATONI'] },
+      { tier: 2, title: 'Units of time', words: ['SECOND', 'MINUTE', 'DECADE', 'CENTURY'] },
+      { tier: 3, title: 'Grand ___', words: ['PIANO', 'SLAM', 'CANYON', 'PRIX'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Baby animals', words: ['PUPPY', 'KITTEN', 'CALF', 'FOAL'] },
+      { tier: 1, title: 'Cheeses', words: ['BRIE', 'CHEDDAR', 'GOUDA', 'FETA'] },
+      { tier: 2, title: 'Greek letters', words: ['ALPHA', 'DELTA', 'SIGMA', 'OMEGA'] },
+      { tier: 3, title: 'Hidden body parts', words: ['CHINA', 'LEGEND', 'ARMY', 'SHIPMENT'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Clothing', words: ['SHIRT', 'SKIRT', 'JACKET', 'SCARF'] },
+      { tier: 1, title: 'Herbs', words: ['BASIL', 'MINT', 'SAGE', 'THYME'] },
+      { tier: 2, title: 'Clever', words: ['SMART', 'BRIGHT', 'SHARP', 'ASTUTE'] },
+      { tier: 3, title: 'Anagrams of STOP', words: ['POTS', 'TOPS', 'SPOT', 'OPTS'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Breads', words: ['BAGEL', 'PITA', 'RYE', 'BRIOCHE'] },
+      { tier: 1, title: 'Big cats', words: ['LION', 'TIGER', 'JAGUAR', 'PUMA'] },
+      { tier: 2, title: 'Things with stripes', words: ['ZEBRA', 'BARCODE', 'FLAG', 'CANDYCANE'] },
+      { tier: 3, title: '___corn', words: ['POP', 'PEPPER', 'UNI', 'CAPRI'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Kitchen appliances', words: ['TOASTER', 'BLENDER', 'KETTLE', 'FRIDGE'] },
+      { tier: 1, title: 'Ice cream flavors', words: ['VANILLA', 'PISTACHIO', 'MOCHA', 'CARAMEL'] },
+      { tier: 2, title: 'Fictional detectives', words: ['POIROT', 'MARPLE', 'HOLMES', 'COLUMBO'] },
+      { tier: 3, title: 'Things that pop', words: ['BALLOON', 'CORK', 'BUBBLE', 'KERNEL'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Countries', words: ['PERU', 'CHILE', 'EGYPT', 'KENYA'] },
+      { tier: 1, title: 'Hot peppers', words: ['JALAPENO', 'HABANERO', 'CAYENNE', 'POBLANO'] },
+      { tier: 2, title: 'Units of measure', words: ['METER', 'LITER', 'GRAM', 'ACRE'] },
+      { tier: 3, title: 'Start with a body part', words: ['HANDLE', 'EARNEST', 'SHINDIG', 'ARMADA'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Seasons', words: ['SPRING', 'SUMMER', 'AUTUMN', 'WINTER'] },
+      { tier: 1, title: 'Beds', words: ['BUNK', 'FUTON', 'COT', 'HAMMOCK'] },
+      { tier: 2, title: 'Famous waterfalls', words: ['NIAGARA', 'VICTORIA', 'ANGEL', 'IGUAZU'] },
+      { tier: 3, title: '___time', words: ['BED', 'OVER', 'HALF', 'PRIME'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Office supplies', words: ['STAPLER', 'PENCIL', 'ERASER', 'BINDER'] },
+      { tier: 1, title: 'Rivers', words: ['NILE', 'AMAZON', 'THAMES', 'DANUBE'] },
+      { tier: 2, title: 'Rainforest animals', words: ['SLOTH', 'TOUCAN', 'TAPIR', 'OCELOT'] },
+      { tier: 3, title: 'Rubber ___', words: ['BAND', 'DUCK', 'STAMP', 'BOOT'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Pizza toppings', words: ['PEPPERONI', 'MUSHROOM', 'OLIVE', 'BACON'] },
+      { tier: 1, title: 'Greek gods', words: ['ZEUS', 'HERA', 'ATHENA', 'POSEIDON'] },
+      { tier: 2, title: 'NASA programs', words: ['APOLLO', 'GEMINI', 'MERCURY', 'VOYAGER'] },
+      { tier: 3, title: 'Things with rings', words: ['SATURN', 'TREE', 'CIRCUS', 'BOXING'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Snacks', words: ['PRETZEL', 'CHIPS', 'NACHOS', 'POPCORN'] },
+      { tier: 1, title: 'Poker terms', words: ['FLUSH', 'BLUFF', 'ANTE', 'RAISE'] },
+      { tier: 2, title: 'Plumbing', words: ['SINK', 'TAP', 'DRAIN', 'PIPE'] },
+      { tier: 3, title: 'Anagrams of colors', words: ['LATE', 'MILE', 'BURY', 'SORE'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Jewelry', words: ['RING', 'BRACELET', 'NECKLACE', 'BROOCH'] },
+      { tier: 1, title: 'Ways to get in touch', words: ['CALL', 'TEXT', 'EMAIL', 'LETTER'] },
+      { tier: 2, title: 'Boxing punches', words: ['JAB', 'HOOK', 'CROSS', 'UPPERCUT'] },
+      { tier: 3, title: '___line', words: ['HEAD', 'DEAD', 'SKY', 'PUNCH'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Australian animals', words: ['KANGAROO', 'KOALA', 'WOMBAT', 'DINGO'] },
+      { tier: 1, title: 'Programming languages', words: ['PYTHON', 'JAVA', 'RUST', 'PERL'] },
+      { tier: 2, title: 'Snakes', words: ['COBRA', 'VIPER', 'MAMBA', 'ADDER'] },
+      { tier: 3, title: 'Speedy', words: ['SWIFT', 'RAPID', 'BRISK', 'FLEET'] },
+    ],
+  },
+  {
+    groups: [
+      { tier: 0, title: 'Furniture', words: ['SOFA', 'TABLE', 'DRESSER', 'CHAIR'] },
+      { tier: 1, title: 'Math terms', words: ['ANGLE', 'VECTOR', 'MATRIX', 'TANGENT'] },
+      { tier: 2, title: 'Bones', words: ['RADIUS', 'ULNA', 'FEMUR', 'TIBIA'] },
+      { tier: 3, title: 'Foot___', words: ['STOOL', 'NOTE', 'PRINT', 'HILLS'] },
+    ],
+  },
 ];

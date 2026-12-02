@@ -3,10 +3,12 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { View } from 'react-native';
 import { colors } from '@/design/theme';
-import { loadSave, useLoaded } from '@/storage/store';
+import { loadSave, useLoaded, useThemeMode } from '@/storage/store';
 
 export default function RootLayout() {
   const loaded = useLoaded();
+  // Subscribing here re-renders the navigator chrome (status bar, screen backgrounds) on theme switch.
+  const mode = useThemeMode();
   useEffect(() => {
     loadSave();
   }, []);
@@ -16,9 +18,11 @@ export default function RootLayout() {
 
   return (
     <>
-      <StatusBar style="dark" />
+      <StatusBar style={mode === 'dark' ? 'light' : 'dark'} />
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.bg } }}>
         <Stack.Screen name="index" />
+        <Stack.Screen name="profile" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="levels/[id]" options={{ animation: 'slide_from_right' }} />
         <Stack.Screen name="play/[id]" options={{ animation: 'slide_from_right' }} />
       </Stack>
     </>

@@ -32,8 +32,10 @@ export type Ent =
   | { id: number; kind: 'pickup'; x: number; y: number; w: number; h: number; item: Pickup; born: number };
 
 export type Bullet = { x: number; y: number; vx: number; vy: number; dmg: number; color: string };
-export type Floater = { x: number; y: number; text: string; t: number; color: string };
-export type RunEvent = 'shoot' | 'hit' | 'break' | 'gate-good' | 'gate-bad' | 'hurt' | 'upgrade' | 'boss' | 'win' | 'lose';
+export type Floater = { x: number; y: number; text: string; t: number; color: string; big?: boolean };
+/** Visual-only explosion / pop rings (renderer decides how to draw them). */
+export type Burst = { x: number; y: number; t: number; r: number; color: string };
+export type RunEvent = 'shoot' | 'hit' | 'break' | 'kill' | 'streak' | 'gate-good' | 'gate-bad' | 'hurt' | 'upgrade' | 'boss' | 'win' | 'lose';
 
 type Wave = { at: number; kind: 'gates' | 'barrels' | 'enemies' | 'crate' | 'boss' };
 
@@ -50,6 +52,9 @@ export type Run = {
   bullets: Bullet[];
   ents: Ent[];
   floaters: Floater[];
+  bursts: Burst[];
+  /** Consecutive enemies/barrels destroyed without the squad taking damage. */
+  streak: number;
   waves: Wave[];
   waveIdx: number;
   nextId: number;
@@ -60,13 +65,14 @@ export type Run = {
   duration: number;
 };
 
-export const STAGE_COUNT = 6;
+export const STAGE_COUNT = 15;
 export const squadY = (r: Run) => r.h - 22;
 export const squadWidth = (n: number) => Math.min(34, 6 + Math.sqrt(Math.max(1, n)) * 3.2);
 
 export function createRun(stage: number, h: number): Run {
-  const waveCount = 12 + stage * 3;
-  const gap = Math.max(1.7, 2.5 - stage * 0.14);
+  // Stages run roughly 60–100 seconds before the boss and get denser as they go.
+  const waveCount = 24 + Math.round(stage * 2.2);
+  const gap = Math.max(1.7, 2.45 - stage * 0.07);
   const kinds: Wave['kind'][] = ['gates', 'barrels', 'enemies', 'gates', 'crate', 'enemies', 'barrels', 'gates', 'enemies'];
   const waves: Wave[] = [];
   for (let i = 0; i < waveCount; i++) waves.push({ at: 1.2 + i * gap, kind: kinds[i % kinds.length] });
@@ -84,6 +90,8 @@ export function createRun(stage: number, h: number): Run {
     bullets: [],
     ents: [],
     floaters: [],
+    bursts: [],
+    streak: 0,
     waves,
     waveIdx: 0,
     nextId: 1,
@@ -96,7 +104,9 @@ export function createRun(stage: number, h: number): Run {
 }
 
 function spawn(r: Run, wave: Wave, i: number) {
-  const s = r.stage;
+  // Each stage eases in: the first waves play like an earlier stage, ramping to full strength by ~60%.
+  const ramp = 0.5 + 0.5 * Math.min(1, i / (r.waves.length * 0.6));
+  const s = r.stage * ramp;
   const rand = r.rand;
   const id = () => r.nextId++;
   const y = -24;
@@ -104,13 +114,13 @@ function spawn(r: Run, wave: Wave, i: number) {
     case 'gates': {
       // Every row offers one good and one bad door: reading them quickly is the skill.
       const good: GateSide[] = [
-        { op: '+', v: 3 + s + Math.floor(rand() * 4) },
-        { op: '+', v: 5 + s * 2 },
+        { op: '+', v: Math.round(3 + s + rand() * 4) },
+        { op: '+', v: Math.round(5 + s * 2) },
         { op: 'x', v: 2 },
       ];
       const bad: GateSide[] = [
-        { op: '+', v: -(4 + s * 2 + Math.floor(rand() * 5)) },
-        { op: '+', v: -(8 + s * 3) },
+        { op: '+', v: -Math.round(4 + s * 2 + rand() * 5) },
+        { op: '+', v: -Math.round(8 + s * 3) },
         { op: '/', v: 2 },
       ];
       const g = good[Math.floor(rand() * (rand() < 0.75 ? 2 : 3))];
@@ -136,7 +146,7 @@ function spawn(r: Run, wave: Wave, i: number) {
       break;
     }
     case 'enemies': {
-      const n = 2 + Math.floor(s / 2) + Math.floor(i / 4);
+      const n = Math.min(14, 2 + Math.floor(s / 2) + Math.floor(i / 5));
       const cx = 20 + rand() * 60;
       for (let k = 0; k < n; k++) {
         const hp = 1 + Math.floor(s / 2) + Math.floor(rand() * 2);
@@ -155,7 +165,7 @@ function spawn(r: Run, wave: Wave, i: number) {
       break;
     }
     case 'boss': {
-      const hp = 200 + s * 320;
+      const hp = Math.round(200 + s * 320);
       r.ents.push({ id: id(), kind: 'boss', x: 30, y: -50, w: 40, h: 30, hp, max: hp, hitT: -1 });
       r.events.push('boss');
       break;
@@ -166,14 +176,30 @@ function spawn(r: Run, wave: Wave, i: number) {
 const inRect = (x: number, y: number, e: { x: number; y: number; w: number; h: number }) =>
   x >= e.x && x <= e.x + e.w && y >= e.y && y <= e.y + e.h;
 
-function float(r: Run, x: number, y: number, text: string, color: string) {
-  r.floaters.push({ x, y, text, t: r.t, color });
+function float(r: Run, x: number, y: number, text: string, color: string, big = false) {
+  if (r.floaters.length > 10) r.floaters.shift();
+  r.floaters.push({ x, y, text, t: r.t, color, big });
+}
+
+function burst(r: Run, x: number, y: number, rad: number, color: string) {
+  if (r.bursts.length > 12) r.bursts.shift();
+  r.bursts.push({ x, y, t: r.t, r: rad, color });
 }
 
 function loseMembers(r: Run, n: number, x: number) {
   r.squad = Math.max(0, r.squad - n);
-  float(r, x, squadY(r) - 10, `−${n}`, '#FF6B6B');
+  r.streak = 0;
+  float(r, x, squadY(r) - 10, `−${n}`, '#FF6B6B', true);
+  burst(r, x, squadY(r), 10, '#FF5A5A');
   r.events.push('hurt');
+}
+
+function addStreak(r: Run, x: number, y: number) {
+  r.streak++;
+  if (r.streak >= 5 && r.streak % 5 === 0) {
+    float(r, x, y - 8, `${r.streak} STREAK!`, '#FFD23F', true);
+    r.events.push('streak');
+  }
 }
 
 export function stepRun(r: Run, dt: number) {
@@ -182,6 +208,7 @@ export function stepRun(r: Run, dt: number) {
   r.t += dt;
   r.scroll += r.speed * dt;
   r.floaters = r.floaters.filter((f) => r.t - f.t < 0.9);
+  r.bursts = r.bursts.filter((b) => r.t - b.t < 0.45);
 
   // Waves
   while (r.waveIdx < r.waves.length && r.t >= r.waves[r.waveIdx].at) {
@@ -238,6 +265,8 @@ export function stepRun(r: Run, dt: number) {
     if ((e.kind === 'barrel' || e.kind === 'enemy' || e.kind === 'boss') && e.hp <= 0) {
       if (e.kind === 'barrel') {
         r.events.push('break');
+        burst(r, e.x + e.w / 2, e.y + e.h / 2, 16, '#FFB347');
+        addStreak(r, e.x + e.w / 2, e.y);
         if (e.reward.type !== 'none') {
           const item: Pickup =
             e.reward.type === 'squad' ? { type: 'squad', n: e.reward.n } : { type: 'weapon', w: Math.min(WEAPONS.length - 1, r.weapon + 1) };
@@ -245,7 +274,11 @@ export function stepRun(r: Run, dt: number) {
         }
       } else if (e.kind === 'enemy') {
         r.kills++;
+        r.events.push('kill');
+        burst(r, e.x + e.w / 2, e.y + e.h / 2, 7, '#FF6B6B');
+        addStreak(r, e.x + e.w / 2, e.y);
       } else if (e.kind === 'boss') {
+        burst(r, e.x + e.w / 2, e.y + e.h / 2, 40, '#FFD23F');
         r.status = 'won';
         r.events.push('win');
       }
@@ -274,7 +307,8 @@ export function stepRun(r: Run, dt: number) {
         r.squad = side.op === 'x' ? r.squad * side.v : side.op === '/' ? Math.ceil(r.squad / side.v) : Math.max(0, r.squad + side.v);
         r.squad = Math.min(r.squad, 150);
         const delta = r.squad - before;
-        float(r, r.squadX, sy - 14, side.op === 'x' ? `×${side.v}` : side.op === '/' ? `÷${side.v}` : `${side.v > 0 ? '+' : ''}${side.v}`, delta >= 0 ? '#7CFFB2' : '#FF6B6B');
+        float(r, r.squadX, sy - 14, side.op === 'x' ? `×${side.v}` : side.op === '/' ? `÷${side.v}` : `${side.v > 0 ? '+' : ''}${side.v}`, delta >= 0 ? '#7CFFB2' : '#FF6B6B', true);
+        burst(r, r.squadX, sy - 4, 22, delta >= 0 ? '#5CC8FF' : '#FF5A5A');
         r.events.push(delta >= 0 ? 'gate-good' : 'gate-bad');
       }
       return e.y < r.h + 20;
@@ -288,7 +322,8 @@ export function stepRun(r: Run, dt: number) {
           r.events.push('gate-good');
         } else {
           r.weapon = Math.max(r.weapon, e.item.w);
-          float(r, e.x + e.w / 2, sy - 12, `${WEAPONS[r.weapon].name}!`, '#FFE066');
+          float(r, e.x + e.w / 2, sy - 12, `${WEAPONS[r.weapon].name.toUpperCase()}!`, '#FFE066', true);
+          burst(r, e.x + e.w / 2, sy - 4, 20, '#FFE066');
           r.events.push('upgrade');
         }
         return false;

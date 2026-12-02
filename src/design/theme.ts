@@ -1,12 +1,83 @@
 /** Gamenia design tokens — playful, rounded, high-contrast. */
-export const colors = {
-  bg: '#F6F7FB',
-  card: '#FFFFFF',
-  ink: '#1D2333',
-  inkSoft: '#5B6478',
-  muted: '#9AA3B5',
-  line: '#E6E9F0',
 
+export type ThemeName = 'light' | 'dark';
+
+/** Neutral surface/text tokens per theme. Brand colors below are shared by both themes. */
+export const PALETTES = {
+  light: {
+    bg: '#F6F7FB',
+    card: '#FFFFFF',
+    /** Raised/secondary surface (chips, inputs, stat boxes). */
+    surface: '#EEF1F7',
+    ink: '#1D2333',
+    inkSoft: '#5B6478',
+    muted: '#9AA3B5',
+    line: '#E6E9F0',
+    gray: '#E5E5E5',
+    grayDark: '#C4C4C4',
+    scrim: 'rgba(20,24,35,0.55)',
+  },
+  dark: {
+    bg: '#10131C',
+    card: '#1C2130',
+    surface: '#252B3D',
+    ink: '#EEF1F8',
+    inkSoft: '#AEB6C8',
+    muted: '#717B92',
+    line: '#2E3548',
+    gray: '#394057',
+    grayDark: '#262C3D',
+    scrim: 'rgba(0,0,0,0.65)',
+  },
+} as const;
+
+export type Palette = { [K in keyof (typeof PALETTES)['light']]: string };
+
+let mode: ThemeName = 'light';
+/** Called by the save store whenever the persisted theme changes (and on load). */
+export function applyThemeMode(next: ThemeName) {
+  mode = next;
+}
+export const currentThemeMode = (): ThemeName => mode;
+export const palette = (): Palette => PALETTES[mode];
+
+/**
+ * Neutral tokens are getters so any component that reads `colors.ink` during render picks up the
+ * active theme. Components that must re-render on a theme switch subscribe via `useThemeMode()`.
+ * Never bake neutral tokens into StyleSheet.create or module-level constants.
+ */
+export const colors = {
+  get bg() {
+    return PALETTES[mode].bg;
+  },
+  get card() {
+    return PALETTES[mode].card;
+  },
+  get surface() {
+    return PALETTES[mode].surface;
+  },
+  get ink() {
+    return PALETTES[mode].ink;
+  },
+  get inkSoft() {
+    return PALETTES[mode].inkSoft;
+  },
+  get muted() {
+    return PALETTES[mode].muted;
+  },
+  get line() {
+    return PALETTES[mode].line;
+  },
+  get gray() {
+    return PALETTES[mode].gray;
+  },
+  get grayDark() {
+    return PALETTES[mode].grayDark;
+  },
+  get scrim() {
+    return PALETTES[mode].scrim;
+  },
+  // Brand colors — identical in both themes.
   green: '#58CC02',
   greenDark: '#46A302',
   blue: '#1CB0F6',
@@ -21,8 +92,6 @@ export const colors = {
   purpleDark: '#A866D6',
   pink: '#FF6FAE',
   teal: '#2BD4C3',
-  gray: '#E5E5E5',
-  grayDark: '#C4C4C4',
 } as const;
 
 /** Lighter "lip" color for a chunky button, derived from a base color. */
@@ -33,9 +102,11 @@ export const shade: Record<string, string> = {
   [colors.orange]: colors.orangeDark,
   [colors.red]: colors.redDark,
   [colors.purple]: colors.purpleDark,
-  [colors.gray]: colors.grayDark,
-  [colors.card]: colors.line,
 };
+for (const p of Object.values(PALETTES)) {
+  shade[p.gray] = p.grayDark;
+  shade[p.card] = p.line;
+}
 
 /** Darkens a hex color by `amount` (0..1). Used when no explicit shade is registered. */
 export function darken(hex: string, amount = 0.18): string {

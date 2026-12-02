@@ -4,7 +4,8 @@ import { ChunkyButton, GameHeader, GameScreen, IconPill, ResultOverlay, useToast
 import { haptics } from '@/design/haptics';
 import { playSound } from '@/design/sound';
 import { colors, radius } from '@/design/theme';
-import { recordWin, updateProgress, useProgress } from '@/storage/store';
+import { HELP } from '@/games/help';
+import { recordWin, updateProgress, useProgress, useThemeMode } from '@/storage/store';
 import { aiPickSelection, aiShouldBank, describeSelection, maxScore, scoreSelection, STRAIGHTS } from './scoring';
 
 const ID = 'farkle';
@@ -179,9 +180,11 @@ function PlayerPanel({ label, emoji, score, active, sub }: { label: string; emoj
 
 export default function FarkleGame() {
   const progress = useProgress(ID);
+  useThemeMode(); // re-render on theme switch (rules sheet reads neutral tokens)
   const [g, setG] = useState<Game>(() => newGame('rival'));
   const [spin, setSpin] = useState(1);
   const [showRules, setShowRules] = useState(false);
+  const [paused, setPaused] = useState(false);
   const toast = useToast();
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const later = (fn: () => void, ms: number) => {
@@ -249,9 +252,9 @@ export default function FarkleGame() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g.phase]);
 
-  // Tavern rival AI.
+  // Tavern rival AI (holds still while the rules sheet is open).
   useEffect(() => {
-    if (g.mode !== 'rival' || g.turn !== 'rival') return;
+    if (g.mode !== 'rival' || g.turn !== 'rival' || paused || showRules) return;
     let t: ReturnType<typeof setTimeout> | undefined;
     if (g.phase === 'ready') t = setTimeout(roll, 900);
     else if (g.phase === 'choosing') {
@@ -281,7 +284,7 @@ export default function FarkleGame() {
       if (t) clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [g.turn, g.phase, g.dice, g.mode]);
+  }, [g.turn, g.phase, g.dice, g.mode, paused, showRules]);
 
   // Persist results once per finished game.
   const recorded = useRef(false);
@@ -319,7 +322,9 @@ export default function FarkleGame() {
           dark
           title="Tavern Farkle"
           subtitle={g.mode === 'rival' ? `First to ${TARGET} · ${progress.wins} wins` : `Score attack · ${SOLO_TURNS} turns`}
-          right={<IconPill dark glyph="?" label="Scoring rules" onPress={() => setShowRules((v) => !v)} />}
+          right={<IconPill dark glyph="📜" label="Scoring table" onPress={() => setShowRules((v) => !v)} />}
+          help={HELP.farkle}
+          onHelpToggle={setPaused}
         />
       }
     >
@@ -381,7 +386,14 @@ export default function FarkleGame() {
       {/* Felt tray */}
       <View style={styles.tray}>
         <View style={styles.trayInner}>
-          {liveDice.map((d) => (
+          {/* The tray stays empty until the dice are actually thrown. */}
+          {g.phase === 'ready' ? (
+            <View style={styles.trayEmpty}>
+              <Text style={{ fontSize: 30, opacity: 0.5 }}>🎲</Text>
+              <Text style={styles.trayEmptyText}>{isYou ? 'Tap Roll to throw six dice' : 'Bartolo is shaking the cup…'}</Text>
+            </View>
+          ) : null}
+          {g.phase === 'ready' ? null : liveDice.map((d) => (
             <TrayDie
               key={d.id}
               die={d}
@@ -440,8 +452,8 @@ export default function FarkleGame() {
 
       {showRules ? (
         <Pressable style={[StyleSheet.absoluteFill, styles.rulesScrim]} onPress={() => setShowRules(false)}>
-          <View style={styles.rules}>
-            <Text style={styles.rulesTitle}>Scoring</Text>
+          <View style={[styles.rules, { backgroundColor: colors.card }]}>
+            <Text style={[styles.rulesTitle, { color: colors.ink }]}>Scoring</Text>
             <ScrollView style={{ maxHeight: 360 }}>
               {[
                 ['Single 1', '100'],
@@ -451,8 +463,8 @@ export default function FarkleGame() {
                 ['Each extra die of a kind', '× 2'],
                 ...STRAIGHTS.map((s) => [s.name, String(s.value)]),
               ].map(([k, v]) => (
-                <View key={k} style={styles.ruleRow}>
-                  <Text style={styles.ruleK}>{k}</Text>
+                <View key={k} style={[styles.ruleRow, { borderBottomColor: colors.line }]}>
+                  <Text style={[styles.ruleK, { color: colors.ink }]}>{k}</Text>
                   <Text style={styles.ruleV}>{v}</Text>
                 </View>
               ))}
@@ -556,6 +568,8 @@ const styles = StyleSheet.create({
     gap: 16,
     padding: 16,
   },
+  trayEmpty: { alignItems: 'center', justifyContent: 'center', gap: 8 },
+  trayEmptyText: { color: 'rgba(255,255,255,0.7)', fontWeight: '800', fontSize: 14 },
   die: {
     backgroundColor: '#FFF8E7',
     borderRadius: 12,
@@ -566,9 +580,9 @@ const styles = StyleSheet.create({
   },
   dieSelected: { borderWidth: 3, borderColor: '#F4D58D', borderBottomWidth: 5, borderBottomColor: '#C9A24A', backgroundColor: '#FFFDF4' },
   rulesScrim: { backgroundColor: 'rgba(0,0,0,0.55)', justifyContent: 'center', padding: 20, zIndex: 50 },
-  rules: { backgroundColor: '#fff', borderRadius: radius.xl, padding: 20 },
-  rulesTitle: { fontSize: 22, fontWeight: '900', color: colors.ink, marginBottom: 10 },
-  ruleRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.line },
-  ruleK: { fontWeight: '700', color: colors.ink },
+  rules: { borderRadius: radius.xl, padding: 20 },
+  rulesTitle: { fontSize: 22, fontWeight: '900', marginBottom: 10 },
+  ruleRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 7, borderBottomWidth: 1 },
+  ruleK: { fontWeight: '700' },
   ruleV: { fontWeight: '900', color: colors.orange },
 });

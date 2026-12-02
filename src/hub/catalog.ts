@@ -1,4 +1,18 @@
-export type GameId = 'farkle' | 'connected' | 'wordsearch' | 'pinpull' | 'tower' | 'squad' | 'voxel';
+export type GameId =
+  | 'farkle'
+  | 'connected'
+  | 'wordsearch'
+  | 'pinpull'
+  | 'tower'
+  | 'squad'
+  | 'voxel'
+  | 'rings'
+  | 'g2048'
+  | 'jewel'
+  | 'jpile'
+  | 'linkrings'
+  | 'msolitaire'
+  | 'coinbounce';
 
 export type GameMeta = {
   id: GameId;
@@ -32,7 +46,7 @@ export const GAMES: GameMeta[] = [
     emoji: '🧩',
     tags: ['word', 'puzzle'],
     gradient: ['#B58CFF', '#7B4FE0'],
-    levels: 10,
+    levels: 25,
     bestLabel: 'Solved',
   },
   {
@@ -42,7 +56,7 @@ export const GAMES: GameMeta[] = [
     emoji: '🔎',
     tags: ['word', 'relax'],
     gradient: ['#3FD0FF', '#1C8EF6'],
-    levels: 12,
+    levels: 25,
     bestLabel: 'Level',
   },
   {
@@ -52,7 +66,7 @@ export const GAMES: GameMeta[] = [
     emoji: '📌',
     tags: ['puzzle', 'physics'],
     gradient: ['#FFB443', '#F0761B'],
-    levels: 8,
+    levels: 20,
     bestLabel: 'Stage',
   },
   {
@@ -62,7 +76,7 @@ export const GAMES: GameMeta[] = [
     emoji: '🗼',
     tags: ['strategy', 'math'],
     gradient: ['#6E7BFF', '#3A3FBF'],
-    levels: 10,
+    levels: 20,
     bestLabel: 'Stage',
   },
   {
@@ -72,7 +86,7 @@ export const GAMES: GameMeta[] = [
     emoji: '🔫',
     tags: ['action', 'arcade'],
     gradient: ['#4DE08A', '#13A35A'],
-    levels: 6,
+    levels: 15,
     bestLabel: 'Best',
   },
   {
@@ -82,7 +96,74 @@ export const GAMES: GameMeta[] = [
     emoji: '🧊',
     tags: ['puzzle', 'arcade'],
     gradient: ['#FF7EB3', '#E0457B'],
-    levels: 6,
+    levels: 15,
+    bestLabel: 'Stage',
+  },
+  {
+    id: 'rings',
+    title: 'Rotate Rings',
+    tagline: 'Line up the gaps, free the balls',
+    emoji: '⭕',
+    tags: ['puzzle', 'relax'],
+    gradient: ['#5EE6D0', '#14A38B'],
+    levels: 20,
+    bestLabel: 'Stage',
+  },
+  {
+    id: 'g2048',
+    title: '2048',
+    tagline: 'Slide, merge, reach 2048',
+    emoji: '🔢',
+    tags: ['puzzle', 'math'],
+    gradient: ['#FFD36E', '#F2A516'],
+    bestLabel: 'Best',
+  },
+  {
+    id: 'jewel',
+    title: 'Jewel Coloring',
+    tagline: 'Paint mosaics with sparkling gems',
+    emoji: '💎',
+    tags: ['relax', 'art'],
+    gradient: ['#B98CFF', '#5B3FD6'],
+    levels: 15,
+    bestLabel: 'Art',
+  },
+  {
+    id: 'jpile',
+    title: 'Jewel Pile Match',
+    tagline: 'Dig the pile, fill the pixel art',
+    emoji: '💠',
+    tags: ['puzzle', 'art'],
+    gradient: ['#FF9ED2', '#C2418F'],
+    levels: 20,
+    bestLabel: 'Stage',
+  },
+  {
+    id: 'linkrings',
+    title: 'Rings',
+    tagline: 'Turn the links, slide them free',
+    emoji: '🔗',
+    tags: ['puzzle', 'relax'],
+    gradient: ['#C9D7F2', '#7F95C9'],
+    levels: 25,
+    bestLabel: 'Stage',
+  },
+  {
+    id: 'msolitaire',
+    title: 'Math Solitaire',
+    tagline: 'A fresh random deal of equation cards every game',
+    emoji: '🃏',
+    tags: ['math', 'puzzle'],
+    gradient: ['#5FD3A8', '#1E8C6E'],
+    bestLabel: 'Wins',
+  },
+  {
+    id: 'coinbounce',
+    title: 'Coin Bounce',
+    tagline: 'Bounce coins, upgrade pads, merge tiers',
+    emoji: '🪙',
+    tags: ['arcade', 'idle'],
+    gradient: ['#FFD95A', '#E08A00'],
     bestLabel: 'Stage',
   },
 ];

@@ -4,8 +4,23 @@ import { LEVELS as PIN_LEVELS } from '../src/games/pin-pull/levels.ts';
 import { createWorld, pullPin, step, type World } from '../src/games/pin-pull/physics.ts';
 import { allEnemiesCleared, enterRoom, frontier, STAGES } from '../src/games/tower-climb/stages.ts';
 import { maxScore, scoreSelection } from '../src/games/farkle/scoring.ts';
+import { basis, buildFaces, DEFAULT_CAMERA, layerFaces, makeGrid, removeCell, visibleCells } from '../src/games/voxel-smash/geometry.ts';
 import { greedySolvable, solvableDeal } from '../src/games/voxel-smash/logic.ts';
 import { MODELS } from '../src/games/voxel-smash/models.ts';
+import { PUZZLES } from '../src/games/connected/puzzles.ts';
+import { THEMES } from '../src/games/wordsearch/generator.ts';
+import { STAGE_COUNT as SQUAD_STAGES } from '../src/games/squad-runner/engine.ts';
+import { LEVELS as RING_LEVELS } from '../src/games/rotate-rings/levels.ts';
+import { verifyRings } from '../src/games/rotate-rings/verify.ts';
+import { ARTWORKS } from '../src/games/jewel-coloring/artworks.ts';
+import { verifyJewel } from '../src/games/jewel-coloring/verify.ts';
+import { GAMES } from '../src/hub/catalog.ts';
+import { LEVELS as JPILE_LEVELS } from '../src/games/jewel-pile/levels.ts';
+import { verifyJewelPile } from '../src/games/jewel-pile/verify.ts';
+import { LEVELS as LINK_LEVELS } from '../src/games/rings/levels.ts';
+import { verifyLinkRings } from '../src/games/rings/verify.ts';
+import { verifyMathSolitaire } from '../src/games/math-solitaire/verify.ts';
+import { verifyCoinBounce } from '../src/games/coin-bounce/verify.ts';
 
 const DT = 1 / 60;
 let failures = 0;
@@ -128,11 +143,82 @@ MODELS.forEach((m, i) => {
     if (!shapeOk || !ammoOk || !greedySolvable(m, cols)) ok = false;
     if (attempt === 0) pods = cols.flat().map((p) => `${p.color}:${p.ammo}`).join(' ');
   }
+  // 3D: orbiting the camera must be able to expose every cube. Peel the model using only cubes
+  // that are visible from a ring of sampled camera angles; it must empty completely.
+  const grid = makeGrid(m.w, m.depth, m.h, m.voxels);
+  const cams = [-1.0, 0, 1.0].flatMap((pitch) => Array.from({ length: 8 }, (_, k) => basis({ yaw: (k * Math.PI) / 4 + 0.2, pitch })));
+  let rounds = 0;
+  while (grid.count > 0 && rounds < 500) {
+    const seen = new Set<number>();
+    for (const b of cams) for (const idx of visibleCells(grid, b)) seen.add(idx);
+    if (!seen.size) break;
+    for (const idx of seen) removeCell(grid, idx);
+    rounds++;
+  }
+  const peelOk = grid.count === 0;
+  if (!peelOk) ok = false;
+  // Draw cost at the default camera: SVG paths = distinct (layer, fill) groups.
+  const full = makeGrid(m.w, m.depth, m.h, m.voxels);
+  const faces = buildFaces(full, basis(DEFAULT_CAMERA));
+  const layers = layerFaces(faces);
+  const groups = new Set(faces.map((f, k) => `${layers[k]}|${f.color}|${f.normal}`)).size;
   if (!ok) failures++;
   console.log(
-    `${ok ? '✔' : '✘'} ${i + 1}. ${m.name.padEnd(12)} ${String(m.voxels.length).padStart(3)} cubes, ${fair}/5 deals need no parking, colors ${[...colors].map(([c, n]) => `${c}:${n}`).join(' ')}\n      pods ${pods}`,
+    `${ok ? '✔' : '✘'} ${i + 1}. ${m.name.padEnd(12)} ${String(m.voxels.length).padStart(3)} cubes, ${fair}/5 deals need no parking, ${peelOk ? `peels in ${rounds} rotations-sweeps` : 'CANNOT be fully exposed'}, ${faces.length} faces → ${groups} paths\n      colors ${[...colors].map(([c, n]) => `${c}:${n}`).join(' ')}\n      pods ${pods}`,
   );
 });
+
+// New games ship their own pure verifiers.
+console.log('\n— Jewel Coloring —');
+const jewel = verifyJewel();
+jewel.lines.forEach((l) => console.log(l));
+if (!jewel.ok) failures++;
+
+console.log('\n— Rotate Rings (BFS par per stage) —');
+const rings = verifyRings();
+rings.lines.forEach((l) => console.log(l));
+if (!rings.ok) failures++;
+
+console.log('\n— Jewel Pile Match (swap & inventory solver) —');
+const jpile = verifyJewelPile();
+jpile.lines.forEach((l) => console.log(l));
+if (!jpile.ok) failures++;
+
+console.log('\n— Rings (BFS par per stage) —');
+const linkRings = verifyLinkRings();
+linkRings.lines.forEach((l) => console.log(l));
+if (!linkRings.ok) failures++;
+
+console.log('\n— Math Solitaire (random deal generator: solver-proved fairness sample) —');
+const msol = verifyMathSolitaire();
+msol.lines.forEach((l) => console.log(l));
+if (!msol.ok) failures++;
+
+console.log('\n— Coin Bounce (physics stability + economy bot) —');
+const coin = verifyCoinBounce();
+coin.lines.forEach((l) => console.log(l));
+if (!coin.ok) failures++;
+
+// Every catalog level count must match the shipped content (and meet the minimum stage count).
+console.log('\n— Level counts —');
+const counts: [string, number, number][] = [
+  ['pinpull', PIN_LEVELS.length, 20],
+  ['tower', STAGES.length, 20],
+  ['squad', SQUAD_STAGES, 15],
+  ['voxel', MODELS.length, 15],
+  ['connected', PUZZLES.length, 25],
+  ['wordsearch', THEMES.length, 25],
+  ['rings', RING_LEVELS.length, 20],
+  ['jewel', ARTWORKS.length, 15],
+  ['jpile', JPILE_LEVELS.length, 20],
+  ['linkrings', LINK_LEVELS.length, 20],
+];
+for (const [id, n, want] of counts) {
+  const meta = GAMES.find((g) => g.id === id);
+  const ok = n >= want && meta?.levels === n;
+  if (!ok) failures++;
+  console.log(`${ok ? '✔' : '✘'} ${id.padEnd(11)} ${n} levels (catalog ${meta?.levels})`);
+}
 
 if (failures) {
   console.error(`\n${failures} level(s) failed verification`);

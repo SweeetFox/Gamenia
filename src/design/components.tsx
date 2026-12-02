@@ -3,7 +3,9 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Animated,
   Easing,
+  Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -11,7 +13,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { setMuted, useMuted } from '@/storage/store';
+import { setMuted, useMuted, useThemeMode } from '@/storage/store';
 import { haptics } from './haptics';
 import { playSound } from './sound';
 import { colors, lipOf, radius, type } from './theme';
@@ -28,11 +30,14 @@ export function PressableScale({
   scaleTo = 0.95,
   haptic = 'light',
   accessibilityLabel,
+  containerStyle,
 }: {
   children: ReactNode;
   onPress?: () => void;
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
+  /** Style for the outer touch target (e.g. `flex: 1` so the button fills a row). */
+  containerStyle?: StyleProp<ViewStyle>;
   scaleTo?: number;
   haptic?: 'light' | 'select' | 'none';
   accessibilityLabel?: string;
@@ -45,6 +50,7 @@ export function PressableScale({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       disabled={disabled}
+      style={containerStyle}
       onPressIn={() => to(scaleTo)}
       onPressOut={() => to(1)}
       onPress={() => {
@@ -128,7 +134,7 @@ export function ChunkyButton({
 /* Tag chip — Reddit-like community/category label                           */
 /* ------------------------------------------------------------------------- */
 
-export function Tag({ label, color = colors.inkSoft, bg = 'rgba(0,0,0,0.06)' }: { label: string; color?: string; bg?: string }) {
+export function Tag({ label, color = colors.inkSoft, bg = 'rgba(127,137,160,0.16)' }: { label: string; color?: string; bg?: string }) {
   return (
     <View style={[styles.tag, { backgroundColor: bg }]}>
       <Text style={[type.micro, { color }]}>{label}</Text>
@@ -155,7 +161,7 @@ export function IconPill({
     <PressableScale
       onPress={onPress}
       accessibilityLabel={label}
-      style={[styles.iconPill, dark && { backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.18)' }]}
+      style={[styles.iconPill, { backgroundColor: colors.card, borderColor: colors.line }, dark && { backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.18)' }]}
     >
       <Text style={{ fontSize: 16, color: dark ? '#fff' : colors.ink, fontWeight: '900' }}>{glyph}</Text>
     </PressableScale>
@@ -181,28 +187,74 @@ export function MuteToggle({ dark }: { dark?: boolean }) {
 /* GameHeader — single back pill, title, mute toggle, optional extras        */
 /* ------------------------------------------------------------------------- */
 
+export type GameHelp = {
+  title: string;
+  /** Short one-line goal shown under the title. */
+  goal: string;
+  steps: { icon: string; text: string }[];
+};
+
+/**
+ * Instruction sheet shown from the header "?" button. Uses a native Modal so it
+ * covers the whole screen regardless of where the header sits in the tree.
+ */
+export function HelpModal({ help, visible, onClose }: { help: GameHelp; visible: boolean; onClose: () => void }) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
+      <Pressable style={[styles.helpScrim, { backgroundColor: colors.scrim }]} onPress={onClose} accessibilityLabel="Close instructions">
+        <Pressable style={[styles.helpCard, { backgroundColor: colors.card }]} onPress={() => {}}>
+          <Text style={[type.title, { color: colors.ink, textAlign: 'center' }]}>{help.title}</Text>
+          <Text style={[type.body, { color: colors.inkSoft, textAlign: 'center', marginTop: 4 }]}>{help.goal}</Text>
+          <ScrollView style={{ maxHeight: 380, marginTop: 14 }} contentContainerStyle={{ gap: 10 }}>
+            {help.steps.map((s, i) => (
+              <View key={i} style={styles.helpRow}>
+                <View style={[styles.helpIcon, { backgroundColor: colors.surface, borderColor: colors.line }]}>
+                  <Text style={{ fontSize: 20 }}>{s.icon}</Text>
+                </View>
+                <Text style={{ flex: 1, color: colors.ink, fontSize: 15, fontWeight: '600', lineHeight: 20 }}>{s.text}</Text>
+              </View>
+            ))}
+          </ScrollView>
+          <ChunkyButton label="Got it" onPress={onClose} style={{ marginTop: 16, alignSelf: 'stretch' }} />
+        </Pressable>
+      </Pressable>
+    </Modal>
+  );
+}
+
 export function GameHeader({
   title,
   subtitle,
   right,
   dark,
+  help,
+  onHelpToggle,
 }: {
   title: string;
   subtitle?: string;
   right?: ReactNode;
   dark?: boolean;
+  /** When set, a "?" button opens this instruction sheet. */
+  help?: GameHelp;
+  /** Called with true/false as the help sheet opens/closes, so games can pause. */
+  onHelpToggle?: (open: boolean) => void;
 }) {
   const router = useRouter();
   const fg = dark ? '#fff' : colors.ink;
+  const [helpOpen, setHelpOpen] = useState(false);
+  const toggleHelp = (open: boolean) => {
+    setHelpOpen(open);
+    onHelpToggle?.(open);
+  };
   return (
     <View style={styles.header}>
       <PressableScale
-        accessibilityLabel="Back to games"
+        accessibilityLabel="Back"
         onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
-        style={[styles.backPill, dark && { backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.18)' }]}
+        style={[styles.backPill, { backgroundColor: colors.card, borderColor: colors.line }, dark && { backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.18)' }]}
       >
         <Text style={{ color: fg, fontSize: 18, fontWeight: '900', marginTop: -2 }}>‹</Text>
-        <Text style={{ color: fg, fontSize: 13, fontWeight: '800', marginLeft: 4 }}>Games</Text>
+        <Text style={{ color: fg, fontSize: 13, fontWeight: '800', marginLeft: 4 }}>Back</Text>
       </PressableScale>
       <View style={{ flex: 1, alignItems: 'center', paddingHorizontal: 6 }}>
         <Text numberOfLines={1} style={{ color: fg, fontSize: 17, fontWeight: '900' }}>
@@ -217,7 +269,9 @@ export function GameHeader({
       <View style={{ flexDirection: 'row', gap: 6, minWidth: 82, justifyContent: 'flex-end' }}>
         {right}
         <MuteToggle dark={dark} />
+        {help ? <IconPill dark={dark} glyph="?" label="How to play" onPress={() => toggleHelp(true)} /> : null}
       </View>
+      {help ? <HelpModal help={help} visible={helpOpen} onClose={() => toggleHelp(false)} /> : null}
     </View>
   );
 }
@@ -238,6 +292,7 @@ export function GameScreen({
   style?: StyleProp<ViewStyle>;
 }) {
   const insets = useSafeAreaInsets();
+  useThemeMode();
   return (
     <View style={{ flex: 1, backgroundColor: bg, paddingTop: insets.top + 4, paddingBottom: Math.max(insets.bottom, 12) }}>
       {header}
@@ -296,10 +351,11 @@ export function ResultOverlay({
   if (!mounted) return null;
   const accent = kind === 'win' ? colors.green : colors.red;
   return (
-    <Animated.View style={[StyleSheet.absoluteFill, styles.scrim, { opacity: anim }]}>
+    <Animated.View style={[StyleSheet.absoluteFill, styles.scrim, { opacity: anim, backgroundColor: colors.scrim }]}>
       <Animated.View
         style={[
           styles.resultCard,
+          { backgroundColor: colors.card },
           {
             transform: [
               { translateY: anim.interpolate({ inputRange: [0, 1], outputRange: [260, 0] }) },
@@ -308,7 +364,7 @@ export function ResultOverlay({
           },
         ]}
       >
-        <View style={[styles.resultBadge, { backgroundColor: accent }]}>
+        <View style={[styles.resultBadge, { backgroundColor: accent, borderColor: colors.card }]}>
           <Text style={{ fontSize: 40 }}>{kind === 'win' ? '🏆' : '💥'}</Text>
         </View>
         <Text style={[type.title, { color: accent, textAlign: 'center', marginTop: 8 }]}>{title}</Text>
@@ -318,7 +374,7 @@ export function ResultOverlay({
         {stats?.length ? (
           <View style={styles.statsRow}>
             {stats.map((s) => (
-              <View key={s.label} style={styles.statBox}>
+              <View key={s.label} style={[styles.statBox, { borderColor: colors.line }]}>
                 <Text style={[type.micro, { color: colors.muted }]}>{s.label.toUpperCase()}</Text>
                 <Text style={{ fontSize: 20, fontWeight: '900', color: colors.ink, marginTop: 2 }}>{s.value}</Text>
               </View>
@@ -350,7 +406,7 @@ export function useToast() {
   const anim = useRef(new Animated.Value(0)).current;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const show = (text: string, color: string = colors.ink, ms = 1300) => {
+  const show = (text: string, color: string = '#2B3245', ms = 1300) => {
     if (timer.current) clearTimeout(timer.current);
     setMsg({ text, color });
     anim.setValue(0);
@@ -417,7 +473,7 @@ export function LevelDots({
             style={[
               styles.levelDot,
               {
-                backgroundColor: active ? accent : locked ? (dark ? 'rgba(255,255,255,0.08)' : colors.line) : dark ? 'rgba(255,255,255,0.2)' : '#fff',
+                backgroundColor: active ? accent : locked ? (dark ? 'rgba(255,255,255,0.08)' : colors.line) : dark ? 'rgba(255,255,255,0.2)' : colors.card,
                 borderColor: active ? lipOf(accent) : dark ? 'rgba(255,255,255,0.15)' : colors.line,
               },
             ]}
@@ -447,9 +503,7 @@ const styles = StyleSheet.create({
     borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#fff',
     borderWidth: 2,
-    borderColor: colors.line,
   },
   header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingBottom: 8, minHeight: 48 },
   backPill: {
@@ -458,14 +512,11 @@ const styles = StyleSheet.create({
     height: 38,
     paddingHorizontal: 12,
     borderRadius: 19,
-    backgroundColor: '#fff',
     borderWidth: 2,
-    borderColor: colors.line,
     minWidth: 82,
   },
-  scrim: { backgroundColor: 'rgba(20,24,35,0.55)', justifyContent: 'flex-end', padding: 14, zIndex: 100 },
+  scrim: { justifyContent: 'flex-end', padding: 14, zIndex: 100 },
   resultCard: {
-    backgroundColor: '#fff',
     borderRadius: radius.xl,
     padding: 22,
     paddingTop: 44,
@@ -481,13 +532,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 5,
-    borderColor: '#fff',
   },
   statsRow: { flexDirection: 'row', gap: 10, marginTop: 16 },
   statBox: {
     flex: 1,
     borderWidth: 2,
-    borderColor: colors.line,
     borderRadius: radius.md,
     paddingVertical: 10,
     alignItems: 'center',
@@ -500,6 +549,17 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     borderRadius: radius.pill,
     zIndex: 90,
+  },
+  helpScrim: { flex: 1, justifyContent: 'center', padding: 18 },
+  helpCard: { borderRadius: radius.xl, padding: 20, maxWidth: 480, width: '100%', alignSelf: 'center' },
+  helpRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  helpIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 2,
   },
   levelDot: {
     width: 30,

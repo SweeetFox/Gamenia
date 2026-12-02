@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import { Platform } from 'react-native';
+import { getState } from '@/storage/store';
 
 /**
  * Thin wrapper around expo-haptics (UIImpactFeedbackGenerator / UINotificationFeedbackGenerator on iOS).
@@ -7,7 +8,7 @@ import { Platform } from 'react-native';
  */
 const enabled = Platform.OS === 'ios' || Platform.OS === 'android';
 const safe = (fn: () => Promise<void>) => {
-  if (!enabled) return;
+  if (!enabled || !getState().settings.haptics) return;
   fn().catch(() => {});
 };
 

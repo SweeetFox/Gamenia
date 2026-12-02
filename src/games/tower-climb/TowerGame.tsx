@@ -1,13 +1,15 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Svg, { Circle, Defs, Ellipse, G, Line, LinearGradient, Path, Pattern, Polygon, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
-import { GameHeader, GameScreen, IconPill, LevelDots, ResultOverlay } from '@/design/components';
+import { GameHeader, GameScreen, IconPill, ResultOverlay } from '@/design/components';
+import type { GameProps } from '@/games';
+import { HELP } from '@/games/help';
 import { haptics } from '@/design/haptics';
 import { StageHud } from '@/design/hud';
 import { CastleSilhouette, Cloud, Hills, makeStars, Moon, NIGHT, SkyRect, StarField, Tree } from '@/design/sky';
 import { playSound } from '@/design/sound';
 import { darken, lighten, radius } from '@/design/theme';
-import { recordWin, useProgress } from '@/storage/store';
+import { recordLevelStars, recordWin, useProgress, useThemeMode } from '@/storage/store';
 import { allEnemiesCleared, enterRoom, frontier, isEnemy, isStuck, STAGES, type Room, type Stage } from './stages';
 
 const ID = 'tower';
@@ -339,10 +341,12 @@ function StickHero({ dead }: { dead?: boolean }) {
 /* Screen                                                              */
 /* ------------------------------------------------------------------ */
 
-export default function TowerGame() {
+export default function TowerGame({ initialLevel }: GameProps) {
   const progress = useProgress(ID);
+  useThemeMode(); // scene art is fixed; overlays/modals read theme tokens at render
   const { width } = useWindowDimensions();
-  const [stageIdx, setStageIdx] = useState(() => Math.min(progress.level, STAGES.length - 1));
+  const [stageIdx, setStageIdx] = useState(() => Math.min(initialLevel ?? progress.level, STAGES.length - 1));
+  const fails = useRef(0);
   const stage = STAGES[stageIdx];
   const [power, setPower] = useState(stage.hero);
   const [cleared, setCleared] = useState<Set<string>>(new Set());
@@ -383,6 +387,7 @@ export default function TowerGame() {
     heroSpot.current = home;
   };
   const goStage = (idx: number) => {
+    fails.current = 0;
     setStageIdx(idx);
     reset(idx);
   };
@@ -414,6 +419,7 @@ export default function TowerGame() {
       if (next === null) {
         haptics.error();
         playSound('error');
+        fails.current += 1;
         setResult('dead');
         setBusy(false);
         return;
@@ -442,9 +448,11 @@ export default function TowerGame() {
         setTimeout(() => {
           setResult('won');
           playSound('win');
-          recordWin(ID, { unlockLevel: Math.min(stageIdx + 1, STAGES.length - 1), score: stageIdx + 1 });
+          recordWin(ID, { unlockLevel: stageIdx + 1, score: stageIdx + 1 });
+          recordLevelStars(ID, stageIdx, 3 - Math.min(2, fails.current));
         }, 500);
       } else if (isStuck(stage, c2, next)) {
+        fails.current += 1;
         setTimeout(() => setResult('stuck'), 700);
       }
       setBusy(false);
@@ -464,11 +472,11 @@ export default function TowerGame() {
           title="Tower Climb"
           subtitle={`${STAGES.length} stages`}
           right={<IconPill dark glyph="↻" label="Restart stage" onPress={() => reset()} />}
+          help={HELP.tower}
         />
       }
     >
       <ScrollView contentContainerStyle={{ paddingHorizontal: 10, paddingBottom: 16, maxWidth: 520, width: '100%', alignSelf: 'center' }}>
-        <LevelDots count={STAGES.length} current={stageIdx} unlocked={progress.level} onPick={goStage} accent={BLUE} dark />
         <StageHud stage={stageIdx + 1} progress={result === 'won' ? 1 : enemiesDone / Math.max(1, enemyTotal)} />
         <Text style={styles.legendText}>Tap the glowing room at the bottom of any tower. Beat weaker foes to absorb their power.</Text>
 
