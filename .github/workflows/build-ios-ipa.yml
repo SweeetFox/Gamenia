@@ -7,6 +7,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner image (Intel images use a separate capacity pool from the busy arm64 macos-latest)'
+        type: choice
+        default: macos-26-intel
+        options:
+          - macos-26-intel
+          - macos-15-intel
+          - macos-latest
 
 # One run per branch: a newer push cancels any queued/in-progress stale run.
 concurrency:
@@ -15,7 +24,10 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # Pushes use the Intel x86_64 pool (macos-26-intel), which avoids the saturated arm64 macos-latest queue and
+    # still builds arm64 iOS device archives. Expo SDK 58 needs Xcode >= 26.4: macos-26-intel ships 26.4.1–26.6,
+    # whereas macos-15-intel stops at 26.3 (kept only as a manual fallback option).
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 90
     env:
       CI: '1'
@@ -42,10 +54,21 @@ jobs:
 
       - name: Show toolchain
         run: |
+          echo "Runner: ${{ inputs.runner || 'macos-26-intel' }} ($(uname -m))"
           node --version
           npm --version
           xcodebuild -version
           pod --version
+
+      - name: Check Xcode >= 26.4 (Expo SDK 58 minimum)
+        run: |
+          set -euo pipefail
+          XCODE_VERSION=$(xcodebuild -version | awk 'NR==1{print $2}')
+          echo "Selected Xcode: $XCODE_VERSION"
+          if [ "$(printf '%s\n' 26.4 "$XCODE_VERSION" | sort -V | head -n1)" != "26.4" ]; then
+            echo "::error::Xcode $XCODE_VERSION is older than 26.4, which Expo SDK 58 requires. Re-run with the macos-26-intel or macos-latest runner."
+            exit 1
+          fi
 
       - name: Install dependencies
         run: npm ci
