@@ -6,7 +6,7 @@ import { playSound } from '@/design/sound';
 import { colors, radius } from '@/design/theme';
 import type { GameProps } from '@/games';
 import { getProgress, recordPlay, recordWin, updateProgress, useThemeMode } from '@/storage/store';
-import { dealName, generateDeal, randomSeed, type Deal, type Tier } from './deal';
+import { dealName, generateDeal, MODES, randomSeed, type Deal, type Mode } from './deal';
 import { HELP_MSOLITAIRE } from './help';
 import {
   applyMove,
@@ -15,17 +15,16 @@ import {
   canRecycle,
   cardsAt,
   decodeMove,
-  destinations,
   encodeMove,
-  foundationFor,
   initialState,
   isLegal,
   isWon,
   legalMoves,
   locate,
+  openPile,
   samePlace,
   solve,
-  stateKey,
+  stateHash,
   type Card,
   type Level,
   type Move,
@@ -38,25 +37,44 @@ const ID = 'msolitaire';
 const HINTS_PER_DEAL = 3;
 const MOVE_MS = 260;
 const OP_COLORS: Record<string, string> = { '+': '#2BB673', '−': '#1C9BE6', '×': '#F08A00', '÷': '#9B5BD6', n: '#6B7488' };
-const TIER_COLORS: Record<Tier, string> = { easy: '#2BB673', medium: '#F08A00', hard: '#E5484D' };
-const TIER_LABEL: Record<Tier, string> = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
+const MODE_COLORS: Record<Mode, string> = { easy: '#2BB673', medium: '#F08A00', hard: '#E5484D' };
+const MODE_LABEL: Record<Mode, string> = { easy: 'Easy', medium: 'Medium', hard: 'Hard' };
 const BACK = '#3D4FD0';
 const SEL = '#FFC800';
 const HINT = '#2BD4C3';
-const DEST = '#58CC02';
-
-type Mark = 'sel' | 'hint' | 'dest' | null;
+type Mark = 'sel' | 'hint' | null;
 type Sel = { from: Place; n: number } | null;
 type Entry = { s: State; moved: number[]; code: string | null };
 type Counters = { hintsLeft: number; hintsUsed: number; undos: number };
 
 /** What is persisted in `extra.current` so leaving and coming back resumes the same deal. */
-type Saved = { seed: number; moves: string[] } & Counters;
-/** Persisted per-game extras. */
-type Extra = { current?: Saved; streak?: number; fewest?: number };
+type Saved = { v: 3; mode: Mode; seed: number; moves: string[] } & Counters;
+type ModeStats = { wins: number; streak: number; fewest?: number };
+/** Persisted per-game extras (older keys from earlier versions are simply ignored). */
+type Extra = { mode?: Mode; current?: Saved; stats?: Partial<Record<Mode, ModeStats>> };
 
 const readExtra = (): Extra => (getProgress(ID).extra ?? {}) as Extra;
 const writeExtra = (patch: Partial<Extra>) => updateProgress(ID, (p) => ({ extra: { ...(p.extra ?? {}), ...patch } }));
+const isMode = (m: unknown): m is Mode => m === 'easy' || m === 'medium' || m === 'hard';
+const statsOf = (mode: Mode): ModeStats => readExtra().stats?.[mode] ?? { wins: 0, streak: 0 };
+const writeStats = (mode: Mode, st: ModeStats) => updateProgress(ID, (p) => {
+  const ex = (p.extra ?? {}) as Extra;
+  return { extra: { ...ex, stats: { ...(ex.stats ?? {}), [mode]: st } } };
+});
+/** A saved deal from this version (older saves had no mode and are discarded). */
+function validSave(c: unknown): Saved | null {
+  const s = c as Partial<Saved> | undefined;
+  if (!s || s.v !== 3 || !isMode(s.mode) || !Number.isInteger(s.seed) || !Array.isArray(s.moves)) return null;
+  return {
+    v: 3,
+    mode: s.mode,
+    seed: s.seed as number,
+    moves: s.moves.filter((x): x is string => typeof x === 'string'),
+    hintsLeft: Number(s.hintsLeft ?? HINTS_PER_DEAL),
+    hintsUsed: Number(s.hintsUsed ?? 0),
+    undos: Number(s.undos ?? 0),
+  };
+}
 
 /* ------------------------------------------------------------------ */
 /* Geometry                                                            */
@@ -82,11 +100,13 @@ function makeGeo(level: Level, W: number, H: number): Geo {
   const gap = C >= 7 ? 4 : 5;
   const cw = Math.floor(Math.min(66, (W - 2 * pad - gap * (C - 1)) / C));
   const ch = Math.round(cw * 1.32);
+  // Foundations: one row of compact chips (6 piles fit at ~57 pt each on a 390 pt screen).
   const F = level.targets.length;
-  const fw = Math.floor(Math.min(86, (W - 2 * pad - 6 * (F - 1)) / F));
-  const fh = Math.round(Math.min(74, Math.max(56, ch * 0.86)));
-  const fx0 = (W - (F * fw + (F - 1) * 6)) / 2;
-  const found = level.targets.map((_, i) => ({ x: fx0 + i * (fw + 6), y: 2, w: fw, h: fh }));
+  const fgap = F >= 6 ? 4 : 6;
+  const fw = Math.floor(Math.min(86, (W - 2 * pad - fgap * (F - 1)) / F));
+  const fh = F >= 6 ? 54 : F === 5 ? 58 : Math.round(Math.min(70, Math.max(56, ch * 0.86)));
+  const fx0 = (W - (F * fw + (F - 1) * fgap)) / 2;
+  const found = level.targets.map((_, i) => ({ x: fx0 + i * (fw + fgap), y: 2, w: fw, h: fh }));
   const rowY = fh + 10;
   const stock = { x: pad + 2, y: rowY, w: cw, h: ch };
   const waste = { x: pad + 2 + cw + 10, y: rowY, w: cw, h: ch };
@@ -159,6 +179,7 @@ const CardSprite = memo(function CardSprite({
   cw,
   ch,
   mark,
+  shake,
   interactive,
   dealDelay,
   startX,
@@ -177,6 +198,8 @@ const CardSprite = memo(function CardSprite({
   cw: number;
   ch: number;
   mark: Mark;
+  /** Bumped to play a "no" shake (0 = never shaken). */
+  shake: number;
   interactive: boolean;
   /** Delay of the opening deal animation (from the deck at startX/startY). */
   dealDelay: number;
@@ -184,7 +207,7 @@ const CardSprite = memo(function CardSprite({
   startY: number;
   faceColor: string;
   inkColor: string;
-  onPress: (id: number, long: boolean) => void;
+  onPress: (id: number) => void;
 }) {
   const [a] = useState(() => ({
     x: new Animated.Value(startX),
@@ -192,8 +215,15 @@ const CardSprite = memo(function CardSprite({
     flip: new Animated.Value(0),
     scale: new Animated.Value(1),
     op: new Animated.Value(1),
+    sx: new Animated.Value(0),
   }));
   const first = useRef(true);
+
+  useEffect(() => {
+    if (!shake) return;
+    const step = (v: number) => Animated.timing(a.sx, { toValue: v, duration: 45, useNativeDriver: true });
+    Animated.sequence([step(-7), step(7), step(-5), step(5), step(0)]).start();
+  }, [a, shake]);
 
   useEffect(() => {
     const delay = first.current ? dealDelay : 0;
@@ -228,7 +258,7 @@ const CardSprite = memo(function CardSprite({
   const faceOp = a.flip.interpolate({ inputRange: [0, 0.5, 0.51, 1], outputRange: [0, 0, 1, 1] });
 
   const tint = OP_COLORS[card.op ?? 'n'];
-  const border = mark === 'sel' ? SEL : mark === 'hint' ? HINT : mark === 'dest' ? DEST : tint;
+  const border = mark === 'sel' ? SEL : mark === 'hint' ? HINT : tint;
   const bw = mark ? 3 : 2;
   const strip = Math.max(10, Math.round(cw * 0.2));
   // Size by text length so long equations ("38 − 25") never truncate, even where
@@ -282,16 +312,14 @@ const CardSprite = memo(function CardSprite({
         height: ch,
         zIndex: z,
         opacity: a.op,
-        transform: [{ translateX: a.x }, { translateY: a.y }, { scale: a.scale }, { scaleX }],
+        transform: [{ translateX: a.x }, { translateX: a.sx }, { translateY: a.y }, { scale: a.scale }, { scaleX }],
       }}
     >
       {mark ? <View pointerEvents="none" style={[styles.glow, { borderColor: border }]} /> : null}
       {interactive ? (
         <Pressable
           style={StyleSheet.absoluteFill}
-          onPress={() => onPress(id, false)}
-          onLongPress={() => onPress(id, true)}
-          delayLongPress={280}
+          onPress={() => onPress(id)}
           accessibilityRole="button"
           accessibilityLabel={`Card ${card.text}`}
         >
@@ -308,7 +336,25 @@ const CardSprite = memo(function CardSprite({
 /* Foundation slot                                                     */
 /* ------------------------------------------------------------------ */
 
-function FoundationSlot({ r, target, count, quota, glow, onPress }: { r: Rect; target: number; count: number; quota: number; glow: boolean; onPress: () => void }) {
+function FoundationSlot({
+  r,
+  target,
+  count,
+  quota,
+  open,
+  locked,
+  onPress,
+}: {
+  r: Rect;
+  target: number;
+  count: number;
+  quota: number;
+  /** This pile is being filled (other piles wait for it). */
+  open: boolean;
+  /** Another pile is open, so this one can't take cards yet. */
+  locked: boolean;
+  onPress: () => void;
+}) {
   const [pulse] = useState(() => new Animated.Value(1));
   const prev = useRef(count);
   useEffect(() => {
@@ -323,23 +369,27 @@ function FoundationSlot({ r, target, count, quota, glow, onPress }: { r: Rect; t
     prev.current = count;
   }, [count, pulse]);
   const full = count >= quota;
-  const accent = full ? colors.green : glow ? DEST : '#7C6BF2';
+  const accent = full ? colors.green : open ? '#F08A00' : '#7C6BF2';
+  // Cap by height as well: chip = borders (≈8) + quota badge (≈18) + number line.
+  const big = Math.min(r.w >= 70 ? 28 : r.w >= 60 ? 24 : 21, Math.floor((r.h - 28) / 1.15));
   return (
-    <Animated.View style={{ position: 'absolute', left: r.x, top: r.y, width: r.w, height: r.h, transform: [{ scale: pulse }] }}>
+    <Animated.View
+      style={{ position: 'absolute', left: r.x, top: r.y, width: r.w, height: r.h, opacity: locked && !full ? 0.5 : 1, transform: [{ scale: pulse }] }}
+    >
       <Pressable
         onPress={onPress}
-        accessibilityLabel={`Target ${target}, ${count} of ${quota}`}
+        accessibilityLabel={`Target ${target}, ${count} of ${quota}${open ? ', open' : locked ? ', waiting' : ''}`}
         style={[
           styles.found,
           {
             backgroundColor: full ? colors.green : colors.card,
-            borderColor: glow ? DEST : full ? colors.greenDark : colors.line,
-            borderWidth: glow ? 3 : 2,
+            borderColor: full ? colors.greenDark : open ? '#F08A00' : colors.line,
+            borderWidth: open ? 3 : 2,
             borderBottomWidth: 5,
           },
         ]}
       >
-        <Text style={[styles.foundTarget, { color: full ? '#fff' : accent, fontSize: r.h > 64 ? 28 : 24 }]} numberOfLines={1} adjustsFontSizeToFit>
+        <Text style={[styles.foundTarget, { color: full ? '#fff' : accent, fontSize: big, lineHeight: Math.round(big * 1.15) }]} numberOfLines={1} adjustsFontSizeToFit>
           {full ? '✓' : target}
         </Text>
         <View style={[styles.quota, { backgroundColor: full ? 'rgba(255,255,255,0.25)' : accent }]}>
@@ -347,6 +397,7 @@ function FoundationSlot({ r, target, count, quota, glow, onPress }: { r: Rect; t
             {count}/{quota}
           </Text>
         </View>
+        {locked && !full ? <Text style={styles.lock}>🔒</Text> : null}
       </Pressable>
     </Animated.View>
   );
@@ -380,7 +431,7 @@ function Board({
   deal,
   saved,
   paused,
-  streak,
+  stats,
   onWin,
   onPersist,
   onNewDeal,
@@ -390,10 +441,10 @@ function Board({
   deal: Deal;
   saved: Saved | null;
   paused: boolean;
-  streak: number;
+  stats: ModeStats;
   onWin: (s: WinStats) => void;
   onPersist: (s: Saved) => void;
-  onNewDeal: (movesMade: number) => void;
+  onNewDeal: () => void;
   onRetry: () => void;
   onToast: (text: string, color?: string) => void;
 }) {
@@ -404,6 +455,7 @@ function Board({
   const [counters, setCounters] = useState<Counters>(boot.counters);
   const [sel, setSel] = useState<Sel>(null);
   const [hint, setHint] = useState<Move | null>(null);
+  const [shake, setShake] = useState<{ ids: number[]; n: number }>({ ids: [], n: 0 });
   const [verdict, setVerdict] = useState<null | 'dead' | 'stuck'>(null);
   const [box, setBox] = useState<{ w: number; h: number } | null>(null);
 
@@ -414,7 +466,8 @@ function Board({
   countersRef.current = counters;
   const done = useRef(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
-  const cache = useRef<{ key: string; r: SolveResult; budget: number } | null>(null);
+  const cache = useRef<{ key: number; r: SolveResult; budget: number } | null>(null);
+  const lockToast = useRef(0);
 
   useEffect(
     () => () => {
@@ -430,11 +483,11 @@ function Board({
   const blocked = () => paused || done.current;
 
   const persist = (entries: Entry[], c: Counters) =>
-    onPersist({ seed: deal.seed, moves: entries.slice(1).map((e) => e.code ?? ''), ...c });
+    onPersist({ v: 3, mode: deal.mode, seed: deal.seed, moves: entries.slice(1).map((e) => e.code ?? ''), ...c });
 
   /** Exact solve from `st` (cached per position). Automatic checks use a smaller budget than hints. */
   const analyze = (st: State, budget: number): SolveResult => {
-    const key = stateKey(level, st);
+    const key = stateHash(level, st);
     const c = cache.current;
     if (c && c.key === key && (c.r.status !== 'unknown' || c.budget >= budget)) return c.r;
     const r = solve(level, st, budget);
@@ -450,7 +503,7 @@ function Board({
 
   const checkPosition = (st: State) => {
     if (done.current || current() !== st) return;
-    const r = analyze(st, 12_000);
+    const r = analyze(st, 8_000);
     if (r.status !== 'dead') return;
     const stuck = legalMoves(level, st, true).length === 0;
     setVerdict(stuck ? 'stuck' : 'dead');
@@ -508,7 +561,19 @@ function Board({
     }
   };
 
-  const tapCard = (id: number, long: boolean) => {
+  const select = (from: Place, n: number) => {
+    setSel({ from, n });
+    setHint(null);
+    haptics.select();
+    playSound('select', { volume: 0.5, throttleMs: 60 });
+  };
+
+  /**
+   * Tapping a card only ever selects it (no auto-move, no destination hints). With a card already
+   * selected, tapping a column card / the reserve card means "put it there"; tapping the selected
+   * card again deselects; tapping the waste top picks that card instead.
+   */
+  const tapCard = (id: number) => {
     if (blocked()) return;
     const cur = current();
     const loc = locate(level, cur, id);
@@ -530,47 +595,47 @@ function Board({
       place = { t: 'reserve' };
       n = 1;
     }
-    // A held card drops onto the column it was tapped on, if that is legal.
-    if (sel && !samePlace(sel.from, place) && place.t === 'col' && canMove(level, cur, sel.from, sel.n, place)) {
-      doMove({ k: 'move', from: sel.from, n: sel.n, to: place });
-      return;
-    }
-    if (sel && samePlace(sel.from, place) && sel.n === n) {
-      setSel(null);
-      haptics.select();
-      return;
-    }
-    if (n === 0) {
-      if (sel) invalid();
-      return;
-    }
-    if (!long && n === 1) {
-      const f = foundationFor(level, cur, cardsAt(cur, place, 1)[0]);
-      if (f >= 0) {
-        doMove({ k: 'move', from: place, n: 1, to: { t: 'found', i: f } });
+    if (sel) {
+      if (samePlace(sel.from, place)) {
+        // The selected card (or one of its stack) again → deselect; a different depth → reselect.
+        if (cardsAt(cur, sel.from, sel.n).includes(id) || n === 0) {
+          setSel(null);
+          haptics.select();
+        } else select(place, n);
+        return;
+      }
+      if (place.t === 'col' || place.t === 'reserve') {
+        tapPlace(place);
         return;
       }
     }
-    if (destinations(level, cur, place, n).length === 0) {
-      setSel(null);
-      invalid(sel ? undefined : 'No spot for that card yet');
-      return;
-    }
-    setSel({ from: place, n });
-    setHint(null);
-    haptics.select();
-    playSound('select', { volume: 0.5, throttleMs: 60 });
+    if (n > 0) select(place, n);
+  };
+
+  /** Shake the selected card(s), then drop the selection. */
+  const reject = (ids: number[]) => {
+    setShake((k) => ({ ids, n: k.n + 1 }));
+    setSel(null);
+    haptics.warning();
+    playSound('error', { volume: 0.4, throttleMs: 250 });
   };
 
   const tapPlace = (to: Place) => {
     if (blocked()) return;
     if (!sel) return;
     const cur = current();
-    if (canMove(level, cur, sel.from, sel.n, to)) doMove({ k: 'move', from: sel.from, n: sel.n, to });
-    else {
-      setSel(null);
-      invalid();
+    if (canMove(level, cur, sel.from, sel.n, to)) {
+      doMove({ k: 'move', from: sel.from, n: sel.n, to });
+      return;
     }
+    // Explain the one-pile-at-a-time rule when the player aims a matching card at a waiting pile.
+    const open = openPile(level, cur);
+    const v = level.cards[cardsAt(cur, sel.from, 1)[0]].value;
+    if (to.t === 'found' && sel.n === 1 && open >= 0 && open !== to.i && level.targets[to.i] === v && lockToast.current < 3) {
+      lockToast.current++;
+      onToast(`Finish the ${level.targets[open]} pile first`, colors.orange);
+    }
+    reject(cardsAt(cur, sel.from, sel.n));
   };
 
   const tapStock = () => {
@@ -603,7 +668,7 @@ function Board({
       invalid('No hints left');
       return;
     }
-    const r = analyze(current(), 80_000);
+    const r = analyze(current(), 30_000);
     if (r.status === 'dead') {
       haptics.warning();
       onToast('Undo needed', colors.red);
@@ -625,7 +690,7 @@ function Board({
 
   const tapRef = useRef(tapCard);
   tapRef.current = tapCard;
-  const onCardPress = useCallback((id: number, long: boolean) => tapRef.current(id, long), []);
+  const onCardPress = useCallback((id: number) => tapRef.current(id), []);
 
   const onLayout = (e: LayoutChangeEvent) => {
     const { width, height } = e.nativeEvent.layout;
@@ -635,13 +700,8 @@ function Board({
   /* ---------- derived view state ---------- */
   const g = box ? makeGeo(level, box.w, box.h) : null;
   const selIds = new Set(sel ? cardsAt(s, sel.from, sel.n) : []);
+  // Hints mark only the source (the card to move, or the deck for a draw) — never the destination.
   const hintIds = new Set(hint?.k === 'move' ? cardsAt(s, hint.from, hint.n) : []);
-  const dests: Place[] = sel ? destinations(level, s, sel.from, sel.n) : hint?.k === 'move' ? [hint.to] : [];
-  const destIds = new Set<number>();
-  dests.forEach((p) => {
-    if (p.t === 'col' && s.cols[p.i].length) destIds.add(s.cols[p.i][s.cols[p.i].length - 1]);
-  });
-  const glowPlace = (p: Place) => dests.some((d) => samePlace(d, p));
   const raised = new Set(hist[hist.length - 1].moved);
   const pos = g ? layoutCards(level, s, g, selIds, raised) : [];
   const stockGlow = hint?.k === 'draw' || hint?.k === 'recycle';
@@ -659,14 +719,14 @@ function Board({
   const inkColor = colors.ink;
   const slotBg = 'rgba(127,127,127,0.12)';
   const slotLine = 'rgba(127,127,127,0.35)';
-  const tierColor = TIER_COLORS[deal.tier];
+  const open = openPile(level, s);
 
   return (
     <View style={{ flex: 1 }}>
-      {/* Info row: deal tag · progress · streak · moves */}
+      {/* Info row: stack rule · progress · streak · moves */}
       <View style={styles.infoRow}>
-        <View style={[styles.dealChip, { backgroundColor: tierColor }]}>
-          <Text style={styles.dealChipText}>{TIER_LABEL[deal.tier].toUpperCase()}</Text>
+        <View style={[styles.ruleChip, { borderColor: colors.line, backgroundColor: colors.card }]}>
+          <Text style={[styles.ruleChipText, { color: colors.inkSoft }]}>STACK ≤{level.maxStack ?? '∞'}</Text>
         </View>
         <View style={[styles.progressTrack, { backgroundColor: colors.line }]}>
           <View style={[styles.progressFill, { width: `${Math.round((home / total) * 100)}%` }]} />
@@ -674,11 +734,9 @@ function Board({
             {home}/{total}
           </Text>
         </View>
-        {streak > 0 ? (
-          <View style={[styles.pill, { backgroundColor: colors.card, borderColor: colors.line }]}>
-            <Text style={[styles.pillNum, { color: colors.orange }]}>🔥{streak}</Text>
-          </View>
-        ) : null}
+        <View style={[styles.pill, { backgroundColor: colors.card, borderColor: colors.line }]}>
+          <Text style={[styles.pillNum, { color: stats.streak > 0 ? colors.orange : colors.muted }]}>🔥{stats.streak}</Text>
+        </View>
         <View style={[styles.pill, { backgroundColor: colors.card, borderColor: colors.line }]}>
           <Text style={[styles.pillNum, { color: colors.ink }]}>{moves}</Text>
           <Text style={[styles.pillLbl, { color: colors.muted }]}>MOVES</Text>
@@ -695,7 +753,8 @@ function Board({
                 target={t}
                 count={s.found[i].length}
                 quota={level.quotas[i]}
-                glow={glowPlace({ t: 'found', i })}
+                open={open === i}
+                locked={open >= 0 && open !== i}
                 onPress={() => tapPlace({ t: 'found', i })}
               />
             ))}
@@ -721,45 +780,29 @@ function Board({
                   width: g.cw,
                   height: g.ch,
                   borderStyle: 'dashed',
-                  borderWidth: glowPlace({ t: 'reserve' }) ? 3 : 2,
-                  borderColor: glowPlace({ t: 'reserve' }) ? DEST : slotLine,
-                  backgroundColor: glowPlace({ t: 'reserve' }) ? 'rgba(88,204,2,0.14)' : 'transparent',
+                  borderColor: slotLine,
                 },
               ]}
             >
-              <Text style={[styles.plus, { color: glowPlace({ t: 'reserve' }) ? DEST : colors.muted }]}>+</Text>
+              <Text style={[styles.plus, { color: colors.muted }]}>+</Text>
             </Pressable>
-            {level.columns.map((_, i) => {
-              const glow = glowPlace({ t: 'col', i });
-              const empty = s.cols[i].length === 0;
-              return (
-                <Pressable
-                  key={`c${i}`}
-                  onPress={() => tapPlace({ t: 'col', i })}
-                  accessibilityLabel={`Column ${i + 1}`}
-                  style={{ position: 'absolute', left: g.colX[i], top: g.tabY, width: g.cw, height: g.tabH }}
-                >
-                  <View
-                    style={[
-                      styles.colSlot,
-                      {
-                        height: g.ch,
-                        borderColor: glow && empty ? DEST : slotLine,
-                        borderWidth: glow && empty ? 3 : 2,
-                        backgroundColor: glow && empty ? 'rgba(88,204,2,0.14)' : slotBg,
-                      },
-                    ]}
-                  />
-                </Pressable>
-              );
-            })}
+            {level.columns.map((_, i) => (
+              <Pressable
+                key={`c${i}`}
+                onPress={() => tapPlace({ t: 'col', i })}
+                accessibilityLabel={`Column ${i + 1}`}
+                style={{ position: 'absolute', left: g.colX[i], top: g.tabY, width: g.cw, height: g.tabH }}
+              >
+                <View style={[styles.colSlot, { height: g.ch, borderColor: slotLine, borderWidth: 2, backgroundColor: slotBg }]} />
+              </Pressable>
+            ))}
             {level.cards.map((card, id) => {
               const p = pos[id];
               if (!p) return null;
               // Face-down / buried cards let taps fall through to the column, deck or board below.
               const loc = p.inFound ? null : locate(level, s, id);
               const interactive = !!loc && ((loc.where === 'col' && loc.faceUp) || (loc.where === 'waste' && loc.top) || loc.where === 'reserve');
-              const mark: Mark = selIds.has(id) ? 'sel' : hintIds.has(id) ? 'hint' : destIds.has(id) ? 'dest' : null;
+              const mark: Mark = selIds.has(id) ? 'sel' : hintIds.has(id) ? 'hint' : null;
               return (
                 <CardSprite
                   key={id}
@@ -773,6 +816,7 @@ function Board({
                   cw={g.cw}
                   ch={g.ch}
                   mark={mark}
+                  shake={shake.ids.includes(id) ? shake.n : 0}
                   interactive={interactive}
                   dealDelay={25 * (dealOrder.get(id) ?? 0)}
                   startX={resumed ? p.x : g.stock.x}
@@ -801,7 +845,7 @@ function Board({
 
       <View style={styles.controls}>
         <ChunkyButton label="Undo" icon="↶" size="md" color={colors.blue} onPress={undo} disabled={hist.length <= 1} style={{ flex: 1 }} sound="none" />
-        <ChunkyButton label="New" icon="🃏" size="md" color={colors.purple} onPress={() => onNewDeal(done.current ? 0 : histRef.current.length - 1)} style={{ flex: 1 }} />
+        <ChunkyButton label="New" icon="🃏" size="md" color={colors.purple} onPress={onNewDeal} style={{ flex: 1 }} />
         <View style={{ flex: 1 }}>
           <ChunkyButton label="Hint" icon="💡" size="md" color={colors.yellow} textColor="#5A4300" onPress={askHint} disabled={counters.hintsLeft <= 0} sound="none" />
           <View style={[styles.hintBadge, { backgroundColor: counters.hintsLeft > 0 ? colors.red : colors.grayDark }]} pointerEvents="none">
@@ -828,66 +872,80 @@ function Board({
 
 type Game = { deal: Deal; saved: Saved | null };
 
-/** Resume the saved deal if there is one, otherwise deal a fresh random one. */
+/** Resume the saved deal if there is one (current save format only), otherwise deal a fresh one. */
 function bootGame(): Game {
-  const cur = readExtra().current;
-  if (cur && Number.isInteger(cur.seed) && Array.isArray(cur.moves)) return { deal: generateDeal(cur.seed), saved: cur };
-  return { deal: generateDeal(randomSeed()), saved: null };
+  const ex = readExtra();
+  const cur = validSave(ex.current);
+  if (cur) return { deal: generateDeal(cur.seed, cur.mode), saved: cur };
+  const mode = isMode(ex.mode) ? ex.mode : 'easy';
+  return { deal: generateDeal(randomSeed(), mode), saved: null };
 }
 
 export default function MathSolitaireGame(_props: GameProps) {
   useThemeMode();
   const [game, setGame] = useState<Game>(bootGame);
   const [attempt, setAttempt] = useState(0);
-  const [streak, setStreak] = useState(() => readExtra().streak ?? 0);
+  const [stats, setStats] = useState<ModeStats>(() => statsOf(game.deal.mode));
   const [result, setResult] = useState<null | (WinStats & { streak: number; best: boolean })>(null);
   const [paused, setPaused] = useState(false);
   const toast = useToast();
+  const { deal } = game;
+  const mode = deal.mode;
 
-  const startDeal = (seed: number) => {
-    const deal = generateDeal(seed);
-    writeExtra({ current: { seed, moves: [], hintsLeft: HINTS_PER_DEAL, hintsUsed: 0, undos: 0 } });
-    setGame({ deal, saved: null });
+  const startDeal = (seed: number, m: Mode) => {
+    const next = generateDeal(seed, m);
+    writeExtra({ mode: m, current: { v: 3, mode: m, seed, moves: [], hintsLeft: HINTS_PER_DEAL, hintsUsed: 0, undos: 0 } });
+    setGame({ deal: next, saved: null });
+    setStats(statsOf(m));
     setResult(null);
     setAttempt((a) => a + 1);
   };
 
-  /** New random deal; abandoning a deal with moves made asks first and ends the win streak. */
-  const newDeal = (movesMade: number) => {
+  /** Moves made in the deal on the table (persisted after every move; cleared on a win). */
+  const movesMade = () => validSave(readExtra().current)?.moves.length ?? 0;
+
+  /** Leave the current deal for a fresh one (optionally in another mode); asks first if moves were made. */
+  const switchDeal = (m: Mode, title: string) => {
     const go = (abandon: boolean) => {
-      if (abandon && streak > 0) {
-        setStreak(0);
-        writeExtra({ streak: 0 });
-      }
+      const st = statsOf(mode);
+      if (abandon && st.streak > 0) writeStats(mode, { ...st, streak: 0 });
       recordPlay(ID);
-      startDeal(randomSeed());
+      startDeal(randomSeed(), m);
     };
-    if (movesMade < 1) {
+    if (movesMade() < 1) {
       go(false);
       return;
     }
-    Alert.alert('Start a new deal?', streak > 0 ? `This deal will be abandoned and your 🔥${streak} win streak resets.` : 'This deal will be abandoned.', [
+    const st = statsOf(mode);
+    Alert.alert(title, st.streak > 0 ? `This deal will be abandoned and your ${MODE_LABEL[mode]} 🔥${st.streak} win streak resets.` : 'This deal will be abandoned.', [
       { text: 'Keep playing', style: 'cancel' },
-      { text: 'New deal', style: 'destructive', onPress: () => go(true) },
+      { text: 'Deal', style: 'destructive', onPress: () => go(true) },
     ]);
   };
 
+  const newDeal = () => switchDeal(mode, 'Start a new deal?');
+  const pickMode = (m: Mode) => {
+    if (m === mode) return;
+    haptics.select();
+    switchDeal(m, `Switch to ${MODE_LABEL[m]}?`);
+  };
+
   /** Restart the same deal from the beginning. */
-  const restart = () => startDeal(game.deal.seed);
+  const restart = () => startDeal(deal.seed, mode);
 
   const onWin = (st: WinStats) => {
-    const ex = readExtra();
-    const nextStreak = (ex.streak ?? 0) + 1;
-    const best = ex.fewest === undefined || st.moves < ex.fewest;
-    writeExtra({ current: undefined, streak: nextStreak, fewest: best ? st.moves : ex.fewest });
-    // `best` in the store = best win streak (higher is better).
-    recordWin(ID, { score: nextStreak });
-    setStreak(nextStreak);
-    setResult({ ...st, streak: nextStreak, best });
+    const prev = statsOf(mode);
+    const best = prev.fewest === undefined || st.moves < prev.fewest;
+    const next: ModeStats = { wins: prev.wins + 1, streak: prev.streak + 1, fewest: best ? st.moves : prev.fewest };
+    writeStats(mode, next);
+    writeExtra({ current: undefined });
+    // Store-level `best` = best win streak in any mode (higher is better).
+    recordWin(ID, { score: next.streak });
+    setStats(next);
+    setResult({ ...st, streak: next.streak, best });
   };
 
   const onPersist = (s: Saved) => writeExtra({ current: s });
-  const { deal } = game;
 
   return (
     <GameScreen
@@ -895,19 +953,36 @@ export default function MathSolitaireGame(_props: GameProps) {
       header={
         <GameHeader
           title="Math Solitaire"
-          subtitle={`Deal #${dealName(deal.seed)}`}
+          subtitle={`${MODE_LABEL[mode]} · Deal #${dealName(deal.seed)}`}
           right={<IconPill glyph="↻" label="Restart this deal" onPress={restart} />}
           help={HELP_MSOLITAIRE}
           onHelpToggle={setPaused}
         />
       }
     >
+      <View style={[styles.segment, { backgroundColor: colors.line }]}>
+        {MODES.map((m) => {
+          const on = m === mode;
+          return (
+            <Pressable
+              key={m}
+              onPress={() => pickMode(m)}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              accessibilityLabel={`${MODE_LABEL[m]} mode`}
+              style={[styles.segBtn, on && { backgroundColor: MODE_COLORS[m] }]}
+            >
+              <Text style={[styles.segText, { color: on ? '#fff' : colors.inkSoft }]}>{MODE_LABEL[m]}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
       <Board
-        key={`${deal.seed}:${attempt}`}
+        key={`${mode}:${deal.seed}:${attempt}`}
         deal={deal}
         saved={game.saved}
         paused={paused}
-        streak={streak}
+        stats={stats}
         onWin={onWin}
         onPersist={onPersist}
         onNewDeal={newDeal}
@@ -919,7 +994,10 @@ export default function MathSolitaireGame(_props: GameProps) {
         visible={result !== null}
         kind="win"
         title={result && result.hintsUsed === 0 && result.undos === 0 ? 'Flawless deal!' : 'All piles full!'}
-        message={result?.best ? `New fewest-moves record! Deal #${dealName(deal.seed)} solved.` : `Deal #${dealName(deal.seed)} solved.`}
+        message={
+          (result?.best ? `New ${MODE_LABEL[mode]} fewest-moves record! ` : '') +
+          `${MODE_LABEL[mode]} wins: ${stats.wins}${stats.fewest !== undefined ? ` · fewest moves: ${stats.fewest}` : ''}`
+        }
         stats={[
           { label: 'Moves', value: result?.moves ?? 0 },
           { label: 'Hints', value: result?.hintsUsed ?? 0 },
@@ -929,7 +1007,7 @@ export default function MathSolitaireGame(_props: GameProps) {
           label: 'New deal',
           onPress: () => {
             recordPlay(ID);
-            startDeal(randomSeed());
+            startDeal(randomSeed(), mode);
           },
         }}
         secondary={{ label: 'Replay this deal', onPress: restart }}
@@ -1000,8 +1078,12 @@ const styles = StyleSheet.create({
   },
   stockBadgeText: { color: '#fff', fontWeight: '900', fontSize: 11 },
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingBottom: 8 },
-  dealChip: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: radius.pill },
-  dealChipText: { color: '#fff', fontWeight: '900', fontSize: 11, letterSpacing: 0.6 },
+  ruleChip: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: radius.pill, borderWidth: 2 },
+  ruleChipText: { fontWeight: '900', fontSize: 10, letterSpacing: 0.4 },
+  lock: { position: 'absolute', top: 1, right: 2, fontSize: 10 },
+  segment: { flexDirection: 'row', marginHorizontal: 12, marginBottom: 8, padding: 3, borderRadius: radius.pill, gap: 3 },
+  segBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 6, borderRadius: radius.pill },
+  segText: { fontWeight: '900', fontSize: 13, letterSpacing: 0.3 },
   progressTrack: { flex: 1, height: 18, borderRadius: 9, overflow: 'hidden', justifyContent: 'center' },
   progressFill: { position: 'absolute', left: 0, top: 0, bottom: 0, borderRadius: 9, backgroundColor: '#58CC02' },
   progressText: { textAlign: 'center', fontSize: 11, fontWeight: '900' },

@@ -1,83 +1,107 @@
 /**
- * Jewel Pile Match — pure rules (no React / RN imports; also used by verify.ts under Node).
+ * Jewel Mosaic — pure rules (no React / RN imports; also used by verify.ts under Node).
  *
- * A large pixel-art figure is split into PILES: small contiguous clusters of cells that share a target
- * colour. Every pile shows one colour (or is empty). At the start every pile shows a WRONG colour.
- * Colour is what moves; each of these costs exactly 1 move:
- *
- *  - swap   : pile A ↔ pile B exchange colours (B may be empty → A's colour just moves there).
- *  - stash  : pile A's colour → a free tray slot (A becomes empty).
- *  - place  : tray gem → pile. If the pile shows a colour, the two trade places (the pile's old colour
- *             drops into the slot the gem came from).
- *  - supply : loose supply gem → pile. If the pile shows a colour, that colour is pushed into a free
- *             tray slot — no free slot means the move is rejected.
- *
- * A pile showing its target colour is LOCKED (can't be moved or replaced). Win = every pile correct.
+ * REARRANGEMENT RULES
+ *  - Every artwork cell ("socket") has a target colour. The grid starts completely filled, every gem in a
+ *    wrong socket; the gems are exactly the target colours rearranged (same multiset).
+ *  - A gem whose colour matches its socket is LOCKED.
+ *  - PICK (tap a misplaced gem): the tapped gem plus orthogonally connected misplaced gems of the same
+ *    colour (breadth-first flood fill, at most `batch` gems) leave the grid as ONE batch, pushed onto the
+ *    first inventory slot whose stack has room (< `cap` batches). No room → the pick is rejected.
+ *  - Only the TOP batch of each slot is active.
+ *  - DEPLOY (tap an active batch): its gems drop into EMPTY sockets whose target is the batch colour,
+ *    nearest to the last tapped grid cell (or row-major if none). Whatever doesn't fit stays as the top batch.
+ *    No matching empty socket → rejected.
+ *  - WIN: every socket holds its target colour.
+ *  - LOSE: no legal move is left — no top batch can deploy AND no pick is possible (every slot is at its
+ *    stack cap, or no misplaced gem remains on the grid).
  */
+import type { MosaicLevel, PaletteEntry } from './levels';
 
-export type Color = string;
+export const B36 = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
-export type LevelDef = {
+export type Board = {
+  id: string;
   name: string;
-  /** Figure id from art.ts. */
-  figure: string;
-  seed: number;
-  /** Max cells per pile (smaller = more piles). */
-  pileMax: number;
-  /** Fraction of piles scrambled as direct 2-swaps (the rest is a random derangement). */
-  pairs: number;
-  /** Piles that show an unneeded "impostor" colour; their true gem starts in the tray / supply. */
-  impTray?: number;
-  impSupply?: number;
-  /** Unneeded gems that start in the tray / supply (they just take space). */
-  decoyTray?: Color[];
-  decoySupply?: Color[];
-  /** Tray capacity. */
-  tray: number;
-  /** Par = move count of the constructive solver (proved by verify.ts). */
-  par: number;
-  boosters: { wand: number; brush: number; magnet: number };
-  hint?: string;
+  size: number;
+  n: number;
+  palette: PaletteEntry[];
+  /** Target palette index per grid cell, -1 = background (not part of the artwork). */
+  color: Int16Array;
+  /** Artwork cells in row-major order. */
+  cells: number[];
+  byColor: number[][];
 };
 
-export type Pile = { cells: number[]; target: Color; anchor: number };
-
-export type GameState = {
-  /** Colour shown by each pile; null = empty. */
-  board: (Color | null)[];
-  /** Fixed-length tray; null = free slot. */
-  tray: (Color | null)[];
-  /** Loose supply gems. */
-  supply: Color[];
+export type Batch = { c: number; n: number };
+export type State = {
+  /** Current gem colour per grid cell; -1 = empty socket (or background). */
+  cur: Int16Array;
+  /** Inventory slots; each is a stack of batches, bottom → top. */
+  inv: Batch[][];
 };
 
-export type Level = {
-  def: LevelDef;
-  w: number;
-  h: number;
-  /** Target colour per grid cell (null = background). */
-  cellColor: (Color | null)[];
-  /** Pile index per grid cell (-1 = background). */
-  cellPile: number[];
-  piles: Pile[];
-  /** Target colour per pile. */
-  target: Color[];
-  start: GameState;
-};
-
+export type Rules = { batch: number; slots: number; cap: number; par: number };
 export type Move =
-  | { t: 'swap'; a: number; b: number }
-  | { t: 'stash'; a: number; slot: number }
-  | { t: 'place'; slot: number; cell: number }
-  | { t: 'supply'; idx: number; cell: number };
+  | { t: 'pick'; cell: number; big?: boolean }
+  | { t: 'deploy'; slot: number; anchor: number }
+  | { t: 'magnet'; c: number; anchor: number };
+export type MoveResult = { ok: true; state: State; cells: number[]; color: number } | { ok: false; reason: string };
 
-export type MoveResult = { ok: true; state: GameState; fixed: number[] } | { ok: false; reason: string };
+export const BOOSTERS = { wand: 3, roller: 2, magnet: 1 } as const;
+export type BoosterKind = keyof typeof BOOSTERS;
+/** Roller picks use this multiple of the level's batch limit. */
+export const ROLLER_FACTOR = 2;
+
+/** Per-level rules, by level id (par = moves used by the reference strategy, proved by verify.ts). */
+export const RULES: Record<string, Rules> = {
+  strawberry: { batch: 24, slots: 6, cap: 3, par: 88 },
+  flower: { batch: 24, slots: 6, cap: 3, par: 144 },
+  rocket: { batch: 24, slots: 5, cap: 3, par: 112 },
+  mushroom: { batch: 24, slots: 5, cap: 3, par: 94 },
+  balloon: { batch: 24, slots: 5, cap: 2, par: 112 },
+  penguin: { batch: 30, slots: 5, cap: 2, par: 116 },
+  whale: { batch: 30, slots: 5, cap: 2, par: 122 },
+  'sleeping-cat': { batch: 30, slots: 5, cap: 2, par: 184 },
+  butterfly: { batch: 30, slots: 5, cap: 2, par: 128 },
+  owl: { batch: 30, slots: 4, cap: 2, par: 149 },
+};
+export const rulesFor = (id: string): Rules => RULES[id] ?? { batch: 14, slots: 5, cap: 3, par: 999 };
 
 /* ------------------------------------------------------------------ */
-/* RNG                                                                 */
+/* Level data                                                          */
 /* ------------------------------------------------------------------ */
 
-export function mulberry(seed: number) {
+export function parseLevel(def: MosaicLevel): Board {
+  const size = def.size;
+  const n = size * size;
+  const color = new Int16Array(n).fill(-1);
+  if (def.grid.length !== size) throw new Error(`${def.id}: ${def.grid.length} rows, expected ${size}`);
+  for (let y = 0; y < size; y++) {
+    const row = def.grid[y];
+    if (row.length !== size) throw new Error(`${def.id}: row ${y} has ${row.length} cells`);
+    for (let x = 0; x < size; x++) {
+      let v: number;
+      if (typeof row === 'string') {
+        const ch = row[x];
+        v = ch === '.' ? -1 : B36.indexOf(ch);
+        if (ch !== '.' && v < 0) throw new Error(`${def.id}: bad char '${ch}' at ${x},${y}`);
+      } else v = row[x];
+      if (!Number.isInteger(v) || v < -1 || v >= def.palette.length) throw new Error(`${def.id}: palette index ${v} at ${x},${y}`);
+      color[y * size + x] = v;
+    }
+  }
+  const byColor: number[][] = def.palette.map(() => []);
+  const cells: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (color[i] < 0) continue;
+    cells.push(i);
+    byColor[color[i]].push(i);
+  }
+  return { id: def.id, name: def.name, size, n, palette: def.palette, color, cells, byColor };
+}
+
+function mulberry(seed: number) {
   let a = seed >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
@@ -87,454 +111,287 @@ export function mulberry(seed: number) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+const hash = (s: string) => [...s].reduce((h, ch) => (Math.imul(h, 31) + ch.charCodeAt(0)) | 0, 7);
 
-function shuffle<T>(arr: T[], rand: () => number): T[] {
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
+/**
+ * Start layout: every colour's gems form one compact blob, and no gem sits on its own colour.
+ *  1. Artwork cells are walked in a serpentine sweep (rows top→bottom, alternating direction).
+ *  2. The gems (= the target multiset) are laid along the sweep colour by colour; among 400 seeded colour
+ *     orders the one with the fewest gems landing on their own colour is kept.
+ *  3. Each remaining conflict is swapped with the nearest gem that fixes it without creating a new one.
+ * The layout is a permutation of the target gems, so the multiset is unchanged. Deterministic per level id.
+ */
+export function startState(b: Board, slots: number): State {
+  const rand = mulberry(hash(b.id));
+  const sweep: number[] = [];
+  for (let y = 0; y < b.size; y++) {
+    const row: number[] = [];
+    for (let x = 0; x < b.size; x++) if (b.color[y * b.size + x] >= 0) row.push(y * b.size + x);
+    sweep.push(...(y % 2 ? row.reverse() : row));
   }
-  return arr;
-}
-
-/* ------------------------------------------------------------------ */
-/* Piles                                                               */
-/* ------------------------------------------------------------------ */
-
-/** Splits same-colour regions into contiguous piles of ≤ pileMax cells (BFS growth + tiny-pile merge). */
-export function partition(w: number, h: number, cells: (Color | null)[], pileMax: number) {
-  const pileOf = new Array<number>(w * h).fill(-1);
-  const groups: number[][] = [];
-  const nbrs = (i: number) => {
-    const x = i % w;
-    const y = (i - x) / w;
-    const out: number[] = [];
-    if (x > 0) out.push(i - 1);
-    if (x < w - 1) out.push(i + 1);
-    if (y > 0) out.push(i - w);
-    if (y < h - 1) out.push(i + w);
-    return out;
-  };
-  for (let i = 0; i < w * h; i++) {
-    if (cells[i] === null || pileOf[i] >= 0) continue;
-    const id = groups.length;
-    const g: number[] = [i];
-    pileOf[i] = id;
-    for (let q = 0; q < g.length && g.length < pileMax; q++) {
-      for (const n of nbrs(g[q])) {
-        if (g.length >= pileMax) break;
-        if (pileOf[n] < 0 && cells[n] === cells[i]) {
-          pileOf[n] = id;
-          g.push(n);
-        }
-      }
+  const colours = b.palette.map((_, c) => c);
+  let bestSeq: number[] = [];
+  let bestConf = Infinity;
+  for (let trial = 0; trial < 400; trial++) {
+    for (let i = colours.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [colours[i], colours[j]] = [colours[j], colours[i]];
     }
-    groups.push(g);
+    const seq = colours.flatMap((c) => new Array<number>(b.byColor[c].length).fill(c));
+    let conf = 0;
+    for (let j = 0; j < seq.length; j++) if (seq[j] === b.color[sweep[j]]) conf++;
+    if (conf < bestConf) {
+      bestConf = conf;
+      bestSeq = seq;
+    }
   }
-  // Merge tiny piles (1–2 cells) into a same-colour neighbour pile when it stays reasonably small.
-  for (let id = 0; id < groups.length; id++) {
-    const g = groups[id];
-    if (g.length === 0 || g.length > 2) continue;
+  const cur = new Int16Array(b.n).fill(-1);
+  sweep.forEach((i, j) => (cur[i] = bestSeq[j]));
+  const d2 = (i: number, j: number) => ((i % b.size) - (j % b.size)) ** 2 + (Math.floor(i / b.size) - Math.floor(j / b.size)) ** 2;
+  for (const i of b.cells) {
+    if (cur[i] !== b.color[i]) continue;
     let best = -1;
-    for (const c of g) {
-      for (const n of nbrs(c)) {
-        const o = pileOf[n];
-        if (o < 0 || o === id || cells[n] !== cells[c]) continue;
-        if (groups[o].length + g.length > pileMax + 2) continue;
-        if (best < 0 || groups[o].length < groups[best].length) best = o;
-      }
+    for (const j of b.cells) {
+      if (cur[j] === cur[i] || b.color[j] === cur[i] || b.color[i] === cur[j]) continue;
+      if (best < 0 || d2(i, j) < d2(i, best)) best = j;
     }
-    if (best < 0) continue;
-    for (const c of g) pileOf[c] = best;
-    groups[best].push(...g);
-    groups[id] = [];
+    if (best >= 0) [cur[i], cur[best]] = [cur[best], cur[i]];
   }
-  const remap = new Map<number, number>();
-  const piles: number[][] = [];
-  groups.forEach((g, id) => {
-    if (!g.length) return;
-    remap.set(id, piles.length);
-    piles.push(g.sort((a, b) => a - b));
-  });
-  for (let i = 0; i < pileOf.length; i++) if (pileOf[i] >= 0) pileOf[i] = remap.get(pileOf[i])!;
-  return { pileOf, piles };
-}
-
-/* ------------------------------------------------------------------ */
-/* Level building                                                      */
-/* ------------------------------------------------------------------ */
-
-export function buildLevel(def: LevelDef, fig: { w: number; h: number; cells: (Color | null)[] }): Level {
-  const { w, h, cells } = fig;
-  const { pileOf, piles: groups } = partition(w, h, cells, def.pileMax);
-  const piles: Pile[] = groups.map((g) => {
-    const target = cells[g[0]]!;
-    let sx = 0;
-    let sy = 0;
-    for (const c of g) {
-      sx += c % w;
-      sy += Math.floor(c / w);
-    }
-    const mx = sx / g.length;
-    const my = sy / g.length;
-    let anchor = g[0];
-    let bd = Infinity;
-    for (const c of g) {
-      const d = (c % w - mx) ** 2 + (Math.floor(c / w) - my) ** 2;
-      if (d < bd) {
-        bd = d;
-        anchor = c;
-      }
-    }
-    return { cells: g, target, anchor };
-  });
-  const target = piles.map((p) => p.target);
-  const n = piles.length;
-  const rand = mulberry(def.seed);
-  const board: (Color | null)[] = new Array(n).fill(null);
-  const colors = [...new Set(target)];
-  const order = shuffle(
-    piles.map((_, i) => i),
-    rand,
-  );
-  const trayItems: Color[] = [];
-  const supply: Color[] = [];
-
-  // Impostors: show some other figure colour; the true gem waits in the tray / supply.
-  let k = 0;
-  const imp = (where: Color[]) => {
-    const i = order[k++];
-    const pool = colors.filter((c) => c !== target[i]);
-    board[i] = pool[Math.floor(rand() * pool.length)];
-    where.push(target[i]);
-  };
-  for (let j = 0; j < (def.impTray ?? 0); j++) imp(trayItems);
-  for (let j = 0; j < (def.impSupply ?? 0); j++) imp(supply);
-  let rest = order.slice(k);
-
-  // Direct 2-swaps.
-  const pairCount = Math.floor((rest.length * def.pairs) / 2);
-  const leftover: number[] = [];
-  let made = 0;
-  const pool = [...rest];
-  while (pool.length) {
-    const a = pool.shift()!;
-    if (made < pairCount) {
-      const j = pool.findIndex((b) => target[b] !== target[a]);
-      if (j >= 0) {
-        const b = pool.splice(j, 1)[0];
-        board[a] = target[b];
-        board[b] = target[a];
-        made++;
-        continue;
-      }
-    }
-    leftover.push(a);
-  }
-  rest = leftover;
-
-  // Random derangement of the remaining piles' colours (no pile keeps its own colour).
-  if (rest.length === 1) throw new Error(`${def.name}: cannot derange a single pile`);
-  const perm = shuffle(
-    rest.map((i) => target[i]),
-    rand,
-  );
-  for (let pass = 0; pass < 50; pass++) {
-    let bad = 0;
-    for (let x = 0; x < rest.length; x++) {
-      if (perm[x] !== target[rest[x]]) continue;
-      bad++;
-      const start = Math.floor(rand() * rest.length);
-      for (let s = 0; s < rest.length; s++) {
-        const y = (start + s) % rest.length;
-        if (perm[y] !== target[rest[x]] && perm[x] !== target[rest[y]]) {
-          [perm[x], perm[y]] = [perm[y], perm[x]];
-          break;
-        }
-      }
-    }
-    if (!bad) break;
-  }
-  rest.forEach((i, x) => (board[i] = perm[x]));
-  if (rest.some((i) => board[i] === target[i])) throw new Error(`${def.name}: derangement failed (try another seed)`);
-
-  trayItems.push(...(def.decoyTray ?? []));
-  supply.push(...(def.decoySupply ?? []));
-  if (trayItems.length > def.tray) throw new Error(`${def.name}: tray overflows at start`);
-  const tray: (Color | null)[] = Array.from({ length: def.tray }, (_, i) => trayItems[i] ?? null);
-  supply.sort();
-  return { def, w, h, cellColor: cells, cellPile: pileOf, piles, target, start: { board, tray, supply } };
+  return { cur, inv: Array.from({ length: slots }, () => []) };
 }
 
 /* ------------------------------------------------------------------ */
 /* Rules                                                               */
 /* ------------------------------------------------------------------ */
 
-export const isLocked = (lv: Level, s: GameState, i: number) => s.board[i] === lv.target[i];
-export const isWon = (lv: Level, s: GameState) => s.board.every((c, i) => c === lv.target[i]);
-export const correctCount = (lv: Level, s: GameState) => s.board.reduce((n, c, i) => n + (c === lv.target[i] ? 1 : 0), 0);
-export const freeSlot = (s: GameState) => s.tray.indexOf(null);
+export const cloneState = (s: State): State => ({ cur: s.cur.slice(), inv: s.inv.map((st) => st.map((bt) => ({ ...bt }))) });
+export const isLocked = (b: Board, s: State, i: number) => b.color[i] >= 0 && s.cur[i] === b.color[i];
+export const correctCount = (b: Board, s: State) => b.cells.reduce((k, i) => k + (s.cur[i] === b.color[i] ? 1 : 0), 0);
+export const isWon = (b: Board, s: State) => b.cells.every((i) => s.cur[i] === b.color[i]);
+export const freeSlot = (s: State, cap: number) => s.inv.findIndex((st) => st.length < cap);
+export const top = (s: State, k: number): Batch | undefined => s.inv[k][s.inv[k].length - 1];
 
-export function applyMove(lv: Level, s: GameState, m: Move): MoveResult {
-  const board = [...s.board];
-  const tray = [...s.tray];
-  const supply = [...s.supply];
-  let touched: number[] = [];
-  switch (m.t) {
-    case 'swap': {
-      if (m.a === m.b) return { ok: false, reason: 'same' };
-      if (isLocked(lv, s, m.a) || isLocked(lv, s, m.b)) return { ok: false, reason: 'locked' };
-      if (board[m.a] === null) return { ok: false, reason: 'empty' };
-      if (board[m.a] === board[m.b]) return { ok: false, reason: 'same colour' };
-      [board[m.a], board[m.b]] = [board[m.b], board[m.a]];
-      touched = [m.a, m.b];
-      break;
-    }
-    case 'stash': {
-      if (isLocked(lv, s, m.a)) return { ok: false, reason: 'locked' };
-      if (board[m.a] === null) return { ok: false, reason: 'empty' };
-      if (tray[m.slot] !== null) return { ok: false, reason: 'tray full' };
-      tray[m.slot] = board[m.a];
-      board[m.a] = null;
-      touched = [m.a];
-      break;
-    }
-    case 'place': {
-      const c = tray[m.slot];
-      if (c === null || c === undefined) return { ok: false, reason: 'empty' };
-      if (isLocked(lv, s, m.cell)) return { ok: false, reason: 'locked' };
-      if (board[m.cell] === c) return { ok: false, reason: 'same colour' };
-      tray[m.slot] = board[m.cell];
-      board[m.cell] = c;
-      touched = [m.cell];
-      break;
-    }
-    case 'supply': {
-      const c = supply[m.idx];
-      if (c === undefined) return { ok: false, reason: 'empty' };
-      if (isLocked(lv, s, m.cell)) return { ok: false, reason: 'locked' };
-      const old = board[m.cell];
-      if (old === c) return { ok: false, reason: 'same colour' };
-      if (old !== null) {
-        const f = tray.indexOf(null);
-        if (f < 0) return { ok: false, reason: 'tray full' };
-        tray[f] = old;
-      }
-      board[m.cell] = c;
-      supply.splice(m.idx, 1);
-      touched = [m.cell];
-      break;
-    }
-  }
-  const fixed = touched.filter((i) => s.board[i] !== lv.target[i] && board[i] === lv.target[i]);
-  return { ok: true, state: { board, tray, supply }, fixed };
-}
-
-/* ------------------------------------------------------------------ */
-/* Analysis helpers                                                    */
-/* ------------------------------------------------------------------ */
-
-type Analysis = {
-  wrong: number[];
-  /** colour → wrong piles that need it */
-  needers: Map<Color, number[]>;
-  /** colour → wrong piles currently showing it */
-  holders: Map<Color, number[]>;
-  /** `${cur}>${target}` → wrong piles */
-  pairs: Map<string, number[]>;
-  trayCount: Map<Color, number>;
-};
-
-function push<K>(m: Map<K, number[]>, k: K, v: number) {
-  const l = m.get(k);
-  if (l) l.push(v);
-  else m.set(k, [v]);
-}
-
-function analyze(lv: Level, s: GameState): Analysis {
-  const a: Analysis = { wrong: [], needers: new Map(), holders: new Map(), pairs: new Map(), trayCount: new Map() };
-  for (let i = 0; i < s.board.length; i++) {
-    const c = s.board[i];
-    const t = lv.target[i];
-    if (c === t) continue;
-    a.wrong.push(i);
-    push(a.needers, t, i);
-    if (c !== null) {
-      push(a.holders, c, i);
-      push(a.pairs, `${c}>${t}`, i);
-    }
-  }
-  for (const c of s.tray) if (c !== null) a.trayCount.set(c, (a.trayCount.get(c) ?? 0) + 1);
-  return a;
-}
-
-/**
- * Exact dead-end test. The level can still be finished iff (1) every colour still needed is available
- * on the board, in the tray or in the supply, and (2) all unneeded gems on the board/tray fit in the tray
- * (they must all end up there). Necessity is plain counting; sufficiency is shown by `nextMove`, which
- * always finds a fixing move whenever both conditions hold (see the step-4 argument there).
- */
-export function countsDeadEnd(lv: Level, s: GameState): boolean {
-  const a = analyze(lv, s);
-  const sup = new Map<Color, number>();
-  for (const c of s.supply) sup.set(c, (sup.get(c) ?? 0) + 1);
-  const have = (c: Color) => (a.holders.get(c)?.length ?? 0) + (a.trayCount.get(c) ?? 0);
-  for (const [c, l] of a.needers) if (have(c) + (sup.get(c) ?? 0) < l.length) return true;
-  let excess = 0;
-  const cols = new Set<Color>([...a.holders.keys(), ...a.trayCount.keys()]);
-  for (const c of cols) excess += Math.max(0, have(c) - (a.needers.get(c)?.length ?? 0));
-  return excess > s.tray.length;
-}
-
-export const isStuck = (lv: Level, s: GameState) => !isWon(lv, s) && countsDeadEnd(lv, s);
-
-/**
- * Constructive solver step: returns a legal move that fixes ≥ 1 pile, or null if none exists.
- *  1. a swap that fixes two piles (they hold each other's colour);
- *  2. a tray gem onto a pile that needs it (prefer piles that are empty / show an unneeded colour);
- *  3. a swap that fixes one pile, preferring one that sets up a two-pile swap next;
- *  4. a supply gem onto a pile that needs it (only while the board + tray lack that colour).
- * Step 4 can't fail when the counts condition holds: at that point no wrong pile and no tray gem shows a
- * needed colour, so every gem on the board/tray is excess; if the tray is full then (excess ≤ capacity)
- * no excess remains on the board, i.e. every wrong pile is empty and accepts a supply gem directly.
- */
-export function nextMove(lv: Level, s: GameState): Move | null {
-  const a = analyze(lv, s);
-  if (!a.wrong.length) return null;
-  const needed = (c: Color | null) => c !== null && (a.needers.get(c)?.length ?? 0) > 0;
-  // 1
-  for (const x of a.wrong) {
-    const c = s.board[x];
-    if (c === null) continue;
-    const ys = a.pairs.get(`${lv.target[x]}>${c}`);
-    if (ys?.length) return { t: 'swap', a: x, b: ys[0] };
-  }
-  // 2
-  for (let k = 0; k < s.tray.length; k++) {
-    const c = s.tray[k];
-    if (c === null) continue;
-    const ys = a.needers.get(c);
-    if (!ys?.length) continue;
-    const y = ys.find((i) => s.board[i] === null) ?? ys.find((i) => !needed(s.board[i])) ?? ys[0];
-    return { t: 'place', slot: k, cell: y };
-  }
-  // 3
-  let fallback: Move | null = null;
-  for (const [c, xs] of a.holders) {
-    const ys = a.needers.get(c);
-    if (!ys?.length) continue;
-    for (const x of xs) {
-      for (const y of ys) {
-        if (y === x) continue;
-        const yc = s.board[y];
-        if (yc !== null && a.pairs.get(`${lv.target[x]}>${yc}`)?.length) return { t: 'swap', a: x, b: y };
-        fallback ??= { t: 'swap', a: x, b: y };
+/** Flood-fill batch from `start`: connected (4-neighbour) misplaced gems of the start's colour, BFS order, ≤ limit. */
+export function floodPick(b: Board, s: State, start: number, limit: number): number[] {
+  const c = s.cur[start];
+  if (b.color[start] < 0 || c < 0 || c === b.color[start]) return [];
+  const seen = new Set<number>([start]);
+  const out: number[] = [];
+  const q = [start];
+  for (let h = 0; h < q.length && out.length < limit; h++) {
+    const i = q[h];
+    out.push(i);
+    const x = i % b.size;
+    for (const nb of [x > 0 ? i - 1 : -1, x < b.size - 1 ? i + 1 : -1, i - b.size, i + b.size]) {
+      if (nb < 0 || nb >= b.n || seen.has(nb)) continue;
+      if (s.cur[nb] === c && b.color[nb] !== c) {
+        seen.add(nb);
+        q.push(nb);
       }
     }
   }
-  if (fallback) return fallback;
-  // 4
-  const free = s.tray.includes(null);
-  for (let idx = 0; idx < s.supply.length; idx++) {
-    const c = s.supply[idx];
-    const ys = a.needers.get(c);
-    if (!ys?.length) continue;
-    const y = ys.find((i) => s.board[i] === null) ?? (free ? ys[0] : undefined);
-    if (y !== undefined) return { t: 'supply', idx, cell: y };
-  }
-  return null;
+  return out;
 }
 
-/** Runs `nextMove` to the end. Returns the move list, or null if it gets stuck. */
-export function constructiveSolve(lv: Level, from: GameState): Move[] | null {
-  const moves: Move[] = [];
+/** Empty sockets wanting colour c, nearest to `anchor` first (row-major when anchor < 0). */
+export function emptyTargets(b: Board, s: State, c: number, anchor: number): number[] {
+  const list = b.byColor[c].filter((i) => s.cur[i] < 0);
+  if (anchor < 0) return list;
+  const ax = anchor % b.size;
+  const ay = Math.floor(anchor / b.size);
+  return list
+    .map((i) => ({ i, d: ((i % b.size) - ax) ** 2 + (Math.floor(i / b.size) - ay) ** 2 }))
+    .sort((p, q) => p.d - q.d || p.i - q.i)
+    .map((e) => e.i);
+}
+
+export function applyMove(b: Board, s: State, m: Move, r: Rules): MoveResult {
+  if (m.t === 'pick') {
+    const i = m.cell;
+    if (b.color[i] < 0) return { ok: false, reason: 'background' };
+    if (s.cur[i] < 0) return { ok: false, reason: 'empty' };
+    if (isLocked(b, s, i)) return { ok: false, reason: 'locked' };
+    const slot = freeSlot(s, r.cap);
+    if (slot < 0) return { ok: false, reason: 'inventory full' };
+    const cells = floodPick(b, s, i, m.big ? r.batch * ROLLER_FACTOR : r.batch);
+    const ns = cloneState(s);
+    const c = s.cur[i];
+    for (const k of cells) ns.cur[k] = -1;
+    ns.inv[slot].push({ c, n: cells.length });
+    return { ok: true, state: ns, cells, color: c };
+  }
+  if (m.t === 'deploy') {
+    const bt = top(s, m.slot);
+    if (!bt) return { ok: false, reason: 'empty slot' };
+    const targets = emptyTargets(b, s, bt.c, m.anchor).slice(0, bt.n);
+    if (!targets.length) return { ok: false, reason: 'no room' };
+    const ns = cloneState(s);
+    for (const k of targets) ns.cur[k] = bt.c;
+    const nt = top(ns, m.slot)!;
+    nt.n -= targets.length;
+    if (nt.n === 0) ns.inv[m.slot].pop();
+    return { ok: true, state: ns, cells: targets, color: bt.c };
+  }
+  // magnet: every inventory gem of colour c (any depth, top-most batches first) onto matching empty sockets.
+  const total = s.inv.reduce((a, st) => a + st.reduce((q, bt) => q + (bt.c === m.c ? bt.n : 0), 0), 0);
+  if (!total) return { ok: false, reason: 'no gems' };
+  const targets = emptyTargets(b, s, m.c, m.anchor).slice(0, total);
+  if (!targets.length) return { ok: false, reason: 'no room' };
+  const ns = cloneState(s);
+  for (const k of targets) ns.cur[k] = m.c;
+  let left = targets.length;
+  for (const st of ns.inv) {
+    for (let j = st.length - 1; j >= 0 && left > 0; j--) {
+      if (st[j].c !== m.c) continue;
+      const take = Math.min(left, st[j].n);
+      st[j].n -= take;
+      left -= take;
+    }
+  }
+  ns.inv = ns.inv.map((st) => st.filter((bt) => bt.n > 0));
+  return { ok: true, state: ns, cells: targets, color: m.c };
+}
+
+export function canDeploy(b: Board, s: State, k: number) {
+  const bt = top(s, k);
+  return !!bt && b.byColor[bt.c].some((i) => s.cur[i] < 0);
+}
+
+/** True when no legal move remains (see LOSE in the header). */
+export function isStuck(b: Board, s: State, r: Rules): boolean {
+  if (isWon(b, s)) return false;
+  for (let k = 0; k < s.inv.length; k++) if (canDeploy(b, s, k)) return false;
+  if (freeSlot(s, r.cap) < 0) return true;
+  return !b.cells.some((i) => s.cur[i] >= 0 && s.cur[i] !== b.color[i]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Reference strategy (greedy, used for par, the Wand and verify)      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One move of the reference strategy:
+ *  1. deploy the active batch that can place the most gems;
+ *  2. otherwise pick the flood batch that scores best: fully deployable right away ≫ partly deployable ≫
+ *     frees sockets that current top batches are waiting for ≫ bigger.
+ * `jitter` (0 = deterministic) perturbs pick scores for retries.
+ */
+export function nextMove(b: Board, s: State, r: Rules, anchor = -1, jitter = 0, rand: () => number = Math.random): Move | null {
+  const empties = b.palette.map(() => 0);
+  for (const i of b.cells) if (s.cur[i] < 0) empties[b.color[i]]++;
+  // Deficit per colour still waiting at the top of a slot (gems in top batches minus matching empty sockets).
+  const want = b.palette.map(() => 0);
+  let fullK = -1;
+  let fullN = 0;
+  let partK = -1;
+  let partN = 0;
+  for (let k = 0; k < s.inv.length; k++) {
+    const bt = top(s, k);
+    if (!bt) continue;
+    const n = Math.min(empties[bt.c], bt.n);
+    if (n === bt.n && n > fullN) {
+      fullN = n;
+      fullK = k;
+    }
+    if (n > partN) {
+      partN = n;
+      partK = k;
+    }
+    want[bt.c] += bt.n;
+  }
+  // 1. A batch that fits completely goes down at once.
+  if (fullK >= 0) return { t: 'deploy', slot: fullK, anchor };
+  const room = freeSlot(s, r.cap) >= 0;
+  const freeLevels = s.inv.reduce((a, st) => a + (r.cap - st.length), 0);
+  // 2. Partial drops only when the inventory is getting tight (or nothing else is possible).
+  if (partK >= 0 && (!room || freeLevels <= 1 || partN >= r.batch)) return { t: 'deploy', slot: partK, anchor };
+  if (!room) return null;
+  for (let c = 0; c < want.length; c++) want[c] = Math.max(0, want[c] - empties[c]);
+  // 3. Pick: free sockets the waiting batches need, prefer batches that can land right away, then big ones.
+  const seen = new Uint8Array(b.n);
+  let best: { cell: number; score: number } | null = null;
+  for (const i of b.cells) {
+    const c = s.cur[i];
+    if (seen[i] || c < 0 || c === b.color[i]) continue;
+    const group = floodPick(b, s, i, r.batch);
+    for (const g of group) seen[g] = 1;
+    const freed = b.palette.map(() => 0);
+    for (const g of group) freed[b.color[g]]++;
+    let unblock = 0;
+    for (let k = 0; k < want.length; k++) unblock += Math.min(want[k], freed[k]);
+    const now = Math.min(group.length, empties[c] + (freed[c] ?? 0));
+    const score = unblock * 100 + now * 60 + group.length * 25 + (jitter ? rand() * jitter * 100 : 0);
+    if (!best || score > best.score) best = { cell: i, score };
+  }
+  if (best) return { t: 'pick', cell: best.cell };
+  return partK >= 0 ? { t: 'deploy', slot: partK, anchor } : null;
+}
+
+/** Runs the reference strategy from `from`; returns the move list (replayable) or null if it gets stuck. */
+export function solve(b: Board, from: State, r: Rules, jitter = 0, seed = 1): Move[] | null {
+  const rand = mulberry(seed);
   let s = from;
-  for (let guard = 0; guard < s.board.length * 3 + 10; guard++) {
-    if (isWon(lv, s)) return moves;
-    const m = nextMove(lv, s);
+  let anchor = -1;
+  const moves: Move[] = [];
+  for (let guard = 0; guard < b.cells.length * 4; guard++) {
+    if (isWon(b, s)) return moves;
+    const m = nextMove(b, s, r, anchor, jitter, rand);
     if (!m) return null;
-    const r = applyMove(lv, s, m);
-    if (!r.ok || r.fixed.length === 0) return null;
+    const res = applyMove(b, s, m, r);
+    if (!res.ok) return null;
+    if (m.t === 'pick') anchor = m.cell;
     moves.push(m);
-    s = r.state;
+    s = res.state;
   }
   return null;
 }
 
-/**
- * Sound lower bound on the moves still needed: a pile can only be fixed together with another pile by a
- * swap of two piles holding each other's colour; an empty pile or one showing a colour no wrong pile needs
- * can only be fixed on its own. So moves ≥ singles + ⌈pairables / 2⌉.
- */
-export function lowerBound(lv: Level, s: GameState): number {
-  const a = analyze(lv, s);
-  let single = 0;
-  let pair = 0;
-  for (const i of a.wrong) {
-    const c = s.board[i];
-    if (c === null || !a.needers.has(c)) single++;
-    else pair++;
-  }
-  return single + Math.ceil(pair / 2);
+/** Stars: 3 within par, 2 within par + 25 %, else 1; any booster use costs a star (min 1). */
+export function starsFor(moves: number, par: number, boosters: number): number {
+  const s = moves <= par ? 3 : moves <= Math.ceil(par * 1.25) ? 2 : 1;
+  return Math.max(1, s - (boosters > 0 ? 1 : 0));
 }
 
 /* ------------------------------------------------------------------ */
-/* Boosters (each produces ordinary legal moves)                       */
+/* Save format (v2)                                                    */
 /* ------------------------------------------------------------------ */
 
-/** Brush: fetch the target colour for pile `y` (from the tray, another wrong pile, or the supply). */
-export function brushMove(lv: Level, s: GameState, y: number): Move | { error: string } {
-  if (isLocked(lv, s, y)) return { error: 'Already correct' };
-  const t = lv.target[y];
-  const slot = s.tray.indexOf(t);
-  if (slot >= 0) return { t: 'place', slot, cell: y };
-  const a = analyze(lv, s);
-  const xs = a.holders.get(t) ?? [];
-  const yc = s.board[y];
-  const x = xs.find((i) => yc !== null && lv.target[i] === yc) ?? xs[0];
-  if (x !== undefined) return { t: 'swap', a: x, b: y };
-  const idx = s.supply.indexOf(t);
-  if (idx >= 0) {
-    if (yc !== null && !s.tray.includes(null)) return { error: 'Tray full!' };
-    return { t: 'supply', idx, cell: y };
-  }
-  return { error: 'No gem of that colour is free' };
+export const SAVE_VERSION = 2;
+export type SavedGame = { g: string; i: [number, number][][]; m: number; u: number; w: number; r: number; mg: number };
+
+export function encodeState(b: Board, s: State): Pick<SavedGame, 'g' | 'i'> {
+  let g = '';
+  for (const i of b.cells) g += s.cur[i] < 0 ? '.' : B36[s.cur[i]];
+  return { g, i: s.inv.map((st) => st.map((bt) => [bt.c, bt.n] as [number, number])) };
 }
 
-/** Magnet: send every tray/supply gem of colour `c` to wrong piles that need it (supply only to cover a shortage). */
-export function magnetPlan(lv: Level, s: GameState, c: Color): { moves: Move[]; state: GameState; fixed: number[] } {
-  const moves: Move[] = [];
-  const fixed: number[] = [];
-  let cur = s;
-  for (let guard = 0; guard < 200; guard++) {
-    const a = analyze(lv, cur);
-    const ys = a.needers.get(c) ?? [];
-    if (!ys.length) break;
-    const needed = (x: Color | null) => x !== null && (a.needers.get(x)?.length ?? 0) > 0;
-    const pick = () => ys.find((i) => cur.board[i] === null) ?? ys.find((i) => !needed(cur.board[i])) ?? ys[0];
-    let m: Move | null = null;
-    const slot = cur.tray.indexOf(c);
-    if (slot >= 0) m = { t: 'place', slot, cell: pick() };
-    else {
-      const idx = cur.supply.indexOf(c);
-      const have = (a.holders.get(c)?.length ?? 0) + (a.trayCount.get(c) ?? 0);
-      if (idx >= 0 && have < ys.length) {
-        const y = ys.find((i) => cur.board[i] === null) ?? (cur.tray.includes(null) ? pick() : undefined);
-        if (y !== undefined) m = { t: 'supply', idx, cell: y };
-      }
+/** Rebuilds a saved state; null if it doesn't fit this board / rules or breaks the gem multiset. */
+export function decodeState(b: Board, saved: Pick<SavedGame, 'g' | 'i'>, r: Rules): State | null {
+  if (!saved || typeof saved.g !== 'string' || saved.g.length !== b.cells.length || !Array.isArray(saved.i)) return null;
+  if (saved.i.length !== r.slots) return null;
+  const cur = new Int16Array(b.n).fill(-1);
+  const count = b.palette.map(() => 0);
+  for (let k = 0; k < b.cells.length; k++) {
+    const ch = saved.g[k];
+    if (ch === '.') continue;
+    const v = B36.indexOf(ch);
+    if (v < 0 || v >= b.palette.length) return null;
+    cur[b.cells[k]] = v;
+    count[v]++;
+  }
+  const inv: Batch[][] = [];
+  for (const st of saved.i) {
+    if (!Array.isArray(st) || st.length > r.cap) return null;
+    const stack: Batch[] = [];
+    for (const e of st) {
+      if (!Array.isArray(e) || e.length !== 2) return null;
+      const [c, n] = e;
+      if (!Number.isInteger(c) || c < 0 || c >= b.palette.length || !Number.isInteger(n) || n <= 0) return null;
+      stack.push({ c, n });
+      count[c] += n;
     }
-    if (!m) break;
-    const r = applyMove(lv, cur, m);
-    if (!r.ok) break;
-    moves.push(m);
-    fixed.push(...r.fixed);
-    cur = r.state;
+    inv.push(stack);
   }
-  return { moves, state: cur, fixed };
-}
-
-/** Stars: 3 at/under par, 2 within a margin, else 1; using any booster costs one star (min 1). */
-export function starsFor(moves: number, par: number, boostersUsed = 0): number {
-  let s = moves <= par ? 3 : moves <= par + Math.max(3, Math.ceil(par * 0.2)) ? 2 : 1;
-  if (boostersUsed > 0) s -= 1;
-  return Math.max(1, s);
+  if (count.some((v, c) => v !== b.byColor[c].length)) return null;
+  return { cur, inv };
 }

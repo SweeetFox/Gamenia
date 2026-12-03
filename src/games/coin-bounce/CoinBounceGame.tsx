@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Animated, AppState, Easing, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { Animated, AppState, Easing, StyleSheet, Text, useWindowDimensions, View, type LayoutChangeEvent } from 'react-native';
 import Svg, { Circle, Defs, G, Line, LinearGradient, Path, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { GameHeader, GameScreen, PressableScale, useToast } from '@/design/components';
 import { haptics } from '@/design/haptics';
@@ -567,38 +567,62 @@ function makeSnap(g: Game, rate: number): Snap {
   };
 }
 
+/** Below this window width the four upgrades wrap into a 2×2 grid. */
+const GRID_BELOW = 340;
+const BAR_PAD = 8;
+const BAR_GAP = 6;
+
+/**
+ * Compact upgrade button with an explicit pixel width (never relies on flex shrinking): icon + short
+ * title + one-line sub (auto-shrinks) + cost pill. `label` is the full spoken name.
+ */
 function UpgradeButton({
   icon,
   title,
+  label,
   sub,
   cost,
   enabled,
   maxed,
   color,
+  width,
+  minHeight,
   onPress,
 }: {
   icon: string;
   title: string;
+  label: string;
   sub: string;
   cost: string;
   enabled: boolean;
   maxed?: boolean;
   color: string;
+  width: number;
+  minHeight: number;
   onPress: () => void;
 }) {
   return (
-    <PressableScale onPress={onPress} disabled={!enabled} haptic="none" containerStyle={styles.btnWrap} style={styles.btnWrap} accessibilityLabel={`${title}, ${sub}, ${maxed ? 'maxed' : `costs ${cost}`}`}>
-      <View style={[styles.btn, { borderColor: enabled ? color : '#3A4352' }]}>
+    <PressableScale
+      onPress={onPress}
+      disabled={!enabled}
+      haptic="none"
+      containerStyle={{ width, minHeight }}
+      style={styles.btnInner}
+      accessibilityLabel={`${label}, ${sub}, ${maxed ? 'maxed' : `costs ${cost}`}${enabled ? '' : ', not available yet'}`}
+    >
+      <View style={[styles.btn, { minHeight, borderColor: enabled ? color : '#3A4352' }]}>
         <View style={[styles.btnGlow, { backgroundColor: color, opacity: enabled ? 0.22 : 0 }]} />
-        <Text style={styles.btnIcon}>{icon}</Text>
-        <Text numberOfLines={1} style={styles.btnTitle}>
-          {title}
-        </Text>
-        <Text numberOfLines={1} style={styles.btnSub}>
+        <View style={styles.btnHead}>
+          <Text style={styles.btnIcon}>{icon}</Text>
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={styles.btnTitle}>
+            {title}
+          </Text>
+        </View>
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={styles.btnSub}>
           {sub}
         </Text>
         <View style={[styles.btnCost, { backgroundColor: enabled ? color : '#2A313D' }]}>
-          <Text numberOfLines={1} style={[styles.btnCostText, { color: enabled ? '#0B0F18' : '#8892A2' }]}>
+          <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7} style={[styles.btnCostText, { color: enabled ? '#0B0F18' : '#8892A2' }]}>
             {maxed ? 'MAX' : cost}
           </Text>
         </View>
@@ -620,6 +644,7 @@ export default function CoinBounceGame(_props: GameProps) {
   const [appActive, setAppActive] = useState(AppState.currentState === 'active' || AppState.currentState == null);
   const [area, setArea] = useState<{ w: number; h: number } | null>(null);
   const toast = useToast();
+  const { width: winW } = useWindowDimensions();
   const paused = helpOpen || !appActive;
   const accent = accentFor(snap.stage);
 
@@ -729,6 +754,10 @@ export default function CoinBounceGame(_props: GameProps) {
   const mt = snap.mergeTier;
   const unlocks = unlocksFor(snap.pad);
   const nextPart = nextUnlockLevel(snap.pad);
+  const grid = winW < GRID_BELOW;
+  const cols = grid ? 2 : 4;
+  const btnW = Math.floor((winW - BAR_PAD * 2 - BAR_GAP * (cols - 1)) / cols);
+  const btnH = grid ? 64 : 78;
 
   return (
     <GameScreen bg={colors.bg} header={<GameHeader title="Coin Bounce" subtitle="Idle coin machine" help={HELP_COINBOUNCE} onHelpToggle={setHelpOpen} />}>
@@ -773,45 +802,57 @@ export default function CoinBounceGame(_props: GameProps) {
       </View>
       <Text style={[styles.tip, { color: colors.inkSoft }]}>Tap the chamber to boost coins!</Text>
 
-      {/* Upgrades */}
-      <View style={styles.bottom}>
+      {/* Upgrades — 4 across on ≥ 340pt, otherwise a 2×2 grid. GameScreen already pads for the home indicator. */}
+      <View style={[styles.bottom, grid && styles.bottomGrid]}>
         <UpgradeButton
           icon="⚡"
-          title="Enhance Pad"
-          sub={snap.pad >= MAX_PAD ? `Lv ${snap.pad}` : nextPart !== null ? `Lv ${snap.pad} · part @${nextPart}` : `Lv ${snap.pad}`}
+          title="Pad"
+          label={`Enhance Pad${nextPart !== null && snap.pad < MAX_PAD ? `, new part at level ${nextPart}` : ''}`}
+          sub={snap.pad >= MAX_PAD ? `Lv ${snap.pad}` : `Lv ${snap.pad} → ${snap.pad + 1}`}
           cost={`$${fmtCash(padCost(snap.pad))}`}
           enabled={snap.canPad}
           maxed={snap.pad >= MAX_PAD}
           color="#2EF2FF"
+          width={btnW}
+          minHeight={btnH}
           onPress={onPad}
         />
         <UpgradeButton
           icon="🪙"
-          title="Add Coin"
-          sub={`${snap.coins}/${MAX_COINS} coins`}
+          title="Coin"
+          label="Add Coin"
+          sub={`${snap.coins}/${MAX_COINS}`}
           cost={`$${fmtCash(coinCost(game.bought))}`}
           enabled={snap.canCoin}
           maxed={snap.coins >= MAX_COINS}
           color="#FFC93C"
+          width={btnW}
+          minHeight={btnH}
           onPress={onCoin}
         />
         <UpgradeButton
           icon="✨"
           title="Merge"
-          sub={mt >= 0 ? `3 ${TIERS[mt].name} → 1` : 'Need 3 alike'}
+          label={mt >= 0 ? `Merge 3 ${TIERS[mt].name} into 1 ${TIERS[mt + 1].name}` : 'Merge, needs 3 coins of the same kind'}
+          sub={mt >= 0 ? `3× ${TIERS[mt].name}` : 'Need 3'}
           cost={mt >= 0 ? `$${fmtCash(mergeCost(mt))}` : '—'}
           enabled={snap.canMerge}
           color="#B884FF"
+          width={btnW}
+          minHeight={btnH}
           onPress={onMerge}
         />
         <UpgradeButton
           icon="🎡"
           title="Wheels"
+          label="Upgrade wheels"
           sub={`×${wheelMult(snap.wheel)}${snap.wheel < MAX_WHEEL ? ` → ×${wheelMult(snap.wheel + 1)}` : ''}`}
           cost={`$${fmtCash(wheelCost(snap.wheel))}`}
           enabled={snap.canWheel}
           maxed={snap.wheel >= MAX_WHEEL}
           color="#FF7A45"
+          width={btnW}
+          minHeight={btnH}
           onPress={onWheel}
         />
       </View>
@@ -864,26 +905,34 @@ const styles = StyleSheet.create({
     textShadowRadius: 2,
     textShadowOffset: { width: 0, height: 1 },
   },
-  area: { flex: 1, alignItems: 'center', justifyContent: 'center', marginTop: 6, marginHorizontal: 6 },
+  // flex: 1 + minHeight: 0 lets the machine shrink to whatever the HUD and button bar leave over
+  // (the chamber is sized from this view's measured box, so it never pushes the bar off-screen).
+  area: { flex: 1, minHeight: 0, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', marginTop: 6, marginHorizontal: 6 },
   tip: { textAlign: 'center', fontSize: 11, fontWeight: '800', marginTop: 2, marginBottom: 4 },
-  bottom: { flexDirection: 'row', gap: 6, paddingHorizontal: 8 },
-  btnWrap: { flex: 1 },
+  bottom: { flexDirection: 'row', gap: BAR_GAP, paddingHorizontal: BAR_PAD, flexShrink: 0 },
+  bottomGrid: { flexWrap: 'wrap' },
+  btnInner: { width: '100%', flexGrow: 1, alignSelf: 'stretch' },
   btn: {
-    alignItems: 'center',
+    width: '100%',
+    flexGrow: 1,
+    alignSelf: 'stretch',
+    alignItems: 'stretch',
+    justifyContent: 'space-between',
     paddingTop: 6,
     paddingBottom: 6,
-    paddingHorizontal: 3,
+    paddingHorizontal: 4,
     borderRadius: 14,
     borderWidth: 2,
     backgroundColor: '#1A2030',
     overflow: 'hidden',
   },
   btnGlow: { position: 'absolute', left: 0, right: 0, top: 0, height: '45%' },
-  btnIcon: { fontSize: 18 },
-  btnTitle: { color: '#FFFFFF', fontSize: 11, fontWeight: '900', marginTop: 1 },
-  btnSub: { color: 'rgba(255,255,255,0.65)', fontSize: 9, fontWeight: '800', marginTop: 1 },
-  btnCost: { marginTop: 5, alignSelf: 'stretch', marginHorizontal: 2, borderRadius: 8, paddingVertical: 3, alignItems: 'center' },
-  btnCostText: { fontSize: 12, fontWeight: '900' },
+  btnHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 3 },
+  btnIcon: { fontSize: 15 },
+  btnTitle: { flexShrink: 1, color: '#FFFFFF', fontSize: 12, fontWeight: '900' },
+  btnSub: { color: 'rgba(255,255,255,0.7)', fontSize: 10, fontWeight: '800', textAlign: 'center', marginTop: 2 },
+  btnCost: { marginTop: 4, borderRadius: 8, paddingVertical: 3, paddingHorizontal: 3, alignItems: 'center' },
+  btnCostText: { fontSize: 12, fontWeight: '900', textAlign: 'center' },
   wheelText: {
     color: '#FFFFFF',
     fontWeight: '900',

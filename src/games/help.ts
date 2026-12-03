@@ -1,9 +1,10 @@
 import type { GameHelp } from '@/design/components';
 import type { GameId } from '@/hub/catalog';
 import { HELP_COINBOUNCE } from './coin-bounce/help';
-import { HELP_JPILE } from './jewel-pile/help';
+import { HELP_JMOSAIC } from './jewel-pile/help';
 import { HELP_MSOLITAIRE } from './math-solitaire/help';
 import { HELP_LINKRINGS } from './rings/help';
+import { HELP_KLONDIKE } from './solitaire/help';
 
 /** In-game "How to play" sheets, opened from the "?" button in every game header. */
 export const HELP: Record<GameId, GameHelp> = {
@@ -67,18 +68,6 @@ export const HELP: Record<GameId, GameHelp> = {
       { icon: '🪖', text: 'Red soldiers knock out your troops on contact — shoot them first.' },
     ],
   },
-  rings: {
-    title: 'Rotate Rings',
-    goal: 'Free every ball from the centre and out through the outer ring.',
-    steps: [
-      { icon: '👆', text: 'Drag around a ring to spin it. Each ring has one or more gaps.' },
-      { icon: '🔗', text: 'Linked rings (same colour chain) turn together — some in the opposite direction.' },
-      { icon: '🕳️', text: 'When gaps line up, a ball rolls outward to the next ring.' },
-      { icon: '📍', text: 'Metal pins block balls: a ball can’t pass a pin or enter a gap under one.' },
-      { icon: '🔒', text: 'Bolted rings can’t be grabbed — turn the ring chained to them.' },
-      { icon: '⭐', text: 'Fewer moves earn more stars.' },
-    ],
-  },
   g2048: {
     title: '2048',
     goal: 'Merge matching tiles to build a 2048 tile.',
@@ -100,10 +89,11 @@ export const HELP: Record<GameId, GameHelp> = {
       { icon: '💾', text: 'Progress is saved per artwork — come back any time.' },
     ],
   },
-  jpile: HELP_JPILE,
+  jmosaic: HELP_JMOSAIC,
   linkrings: HELP_LINKRINGS,
   msolitaire: HELP_MSOLITAIRE,
   coinbounce: HELP_COINBOUNCE,
+  klondike: HELP_KLONDIKE,
   voxel: {
     title: 'Voxel Smash',
     goal: 'Blast every cube off the voxel model.',

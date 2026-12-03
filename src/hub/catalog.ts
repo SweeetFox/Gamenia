@@ -6,13 +6,13 @@ export type GameId =
   | 'tower'
   | 'squad'
   | 'voxel'
-  | 'rings'
   | 'g2048'
   | 'jewel'
-  | 'jpile'
+  | 'jmosaic'
   | 'linkrings'
   | 'msolitaire'
-  | 'coinbounce';
+  | 'coinbounce'
+  | 'klondike';
 
 export type GameMeta = {
   id: GameId;
@@ -100,16 +100,6 @@ export const GAMES: GameMeta[] = [
     bestLabel: 'Stage',
   },
   {
-    id: 'rings',
-    title: 'Rotate Rings',
-    tagline: 'Line up the gaps, free the balls',
-    emoji: '⭕',
-    tags: ['puzzle', 'relax'],
-    gradient: ['#5EE6D0', '#14A38B'],
-    levels: 20,
-    bestLabel: 'Stage',
-  },
-  {
     id: 'g2048',
     title: '2048',
     tagline: 'Slide, merge, reach 2048',
@@ -129,14 +119,14 @@ export const GAMES: GameMeta[] = [
     bestLabel: 'Art',
   },
   {
-    id: 'jpile',
-    title: 'Jewel Pile Match',
-    tagline: 'Dig the pile, fill the pixel art',
+    id: 'jmosaic',
+    title: 'Jewel Mosaic',
+    tagline: 'Drag-paint sparkling gems into cute pixel art',
     emoji: '💠',
-    tags: ['puzzle', 'art'],
-    gradient: ['#FF9ED2', '#C2418F'],
-    levels: 20,
-    bestLabel: 'Stage',
+    tags: ['relax', 'art'],
+    gradient: ['#D7B8FF', '#9B6BE0'],
+    levels: 10,
+    bestLabel: 'Art',
   },
   {
     id: 'linkrings',
@@ -165,6 +155,15 @@ export const GAMES: GameMeta[] = [
     tags: ['arcade', 'idle'],
     gradient: ['#FFD95A', '#E08A00'],
     bestLabel: 'Stage',
+  },
+  {
+    id: 'klondike',
+    title: 'Solitaire',
+    tagline: 'Classic Klondike: draw 1 or 3, drag or tap',
+    emoji: '♠️',
+    tags: ['cards', 'relax'],
+    gradient: ['#3FBF7F', '#16794A'],
+    bestLabel: 'Wins',
   },
 ];
 

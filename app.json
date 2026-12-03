@@ -3,14 +3,14 @@
     "name": "Gamenia",
     "slug": "gamenia",
     "scheme": "gamenia",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.sahav.gamenia",
-      "buildNumber": "1",
+      "buildNumber": "2",
       "requireFullScreen": true,
       "config": {
         "usesNonExemptEncryption": false

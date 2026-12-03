@@ -1,10 +1,9 @@
-import { Stack } from 'expo-router';
+import { Stack, useRouter } from 'expo-router';
 import { memo, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, Easing, PanResponder, StyleSheet, Text, useWindowDimensions, View, type GestureResponderEvent } from 'react-native';
-import Svg, { Circle, G, Line, Path } from 'react-native-svg';
+import Svg, { Circle, Defs, G, Line, LinearGradient, Path, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { GameHeader, GameScreen, IconPill, PressableScale, ResultOverlay, useToast } from '@/design/components';
 import { haptics } from '@/design/haptics';
-import { StageHud } from '@/design/hud';
 import { playSound } from '@/design/sound';
 import { darken, lighten, radius } from '@/design/theme';
 import type { GameProps } from '@/games';
@@ -43,49 +42,62 @@ const ID = 'linkrings';
 /* Look                                                                */
 /* ------------------------------------------------------------------ */
 
-const PALETTE = ['#8FC1A9', '#E9A68B', '#93AEDB', '#C9A0C4', '#E3C26E', '#7FBFC6'];
-const BOLT = '#A9A6A2';
-const FREE = '#7DD493';
+/** Vivid glossy ring colours: sky blue, emerald, orange, crimson, purple, golden yellow. */
+const PALETTE = ['#29B6F0', '#2FC46F', '#FF9330', '#EE4258', '#9B64E6', '#FFC533'];
+const BOLT = '#9C9790';
+/** "Will release" glow. */
+const FREE = '#4BE08A';
+/** Clip colours when its ring's gap is aligned on it (clip pops open). */
+const CLIP_ON = '#34C877';
 
 const UI = {
   light: {
-    screen: '#F3F0EA',
-    board: '#FBF9F5',
-    edge: 'rgba(90,80,70,0.10)',
-    ink: '#5E5853',
-    soft: 'rgba(94,88,83,0.62)',
-    tick: 'rgba(94,88,83,0.20)',
-    pin: '#5E5853',
-    pinHi: '#FFFFFF',
-    badge: '#FFFFFF',
-    shadow: '#3B3127',
-    pill: 'rgba(94,88,83,0.08)',
+    screen: '#F7F5F0',
+    card: '#F7EBD2',
+    cardEdge: '#E4CFA6',
+    cardShade: '#8A6A35',
+    ink: '#6A5A44',
+    soft: 'rgba(106,90,68,0.70)',
+    tick: 'rgba(138,106,53,0.28)',
+    badge: '#FFF9EC',
+    shadow: '#5A3D12',
+    shadowK: 1.15,
+    pill: 'rgba(138,106,53,0.10)',
+    title: '#2F80ED',
+    titleShadow: '#1A4E9A',
+    close: '#FFFFFF',
   },
   dark: {
-    screen: '#14161B',
-    board: '#1D2027',
-    edge: 'rgba(255,255,255,0.07)',
-    ink: '#E2DDD5',
-    soft: 'rgba(226,221,213,0.62)',
-    tick: 'rgba(226,221,213,0.18)',
-    pin: '#E2DDD5',
-    pinHi: '#1D2027',
-    badge: '#2A2E37',
+    screen: '#121316',
+    card: '#3A322A',
+    cardEdge: '#4D4237',
+    cardShade: '#000000',
+    ink: '#EDE3D2',
+    soft: 'rgba(237,227,210,0.68)',
+    tick: 'rgba(237,227,210,0.20)',
+    badge: '#4A4036',
     shadow: '#000000',
+    shadowK: 2.2,
     pill: 'rgba(255,255,255,0.08)',
+    title: '#5AA9FF',
+    titleShadow: '#0C2E5E',
+    close: '#2A2520',
   },
 };
 type Ui = (typeof UI)['light'];
 
-/** Wire thickness (units, big ring radius = 1). */
-const T = 0.2;
+/** Wire thickness (units, big ring radius = 1): chunky glossy rings. */
+const T = 0.27;
 /** Half-extent of a ring sprite in units (big ring + wire + glow). */
-const E = 1 + T / 2 + 0.16;
+const E = 1 + T / 2 + 0.18;
 /** How far (in slots) the visible opening extends either side of the covered slots. */
-const GAP_H_BIG = 0.36;
-const GAP_H_SMALL = 0.44;
+const GAP_H_BIG = 0.42;
+const GAP_H_SMALL = 0.56;
 /** Half-span (slots) of a weave patch drawn over a crossing. */
-const PATCH = 0.24;
+const PATCH = 0.27;
+/** Ring drop-shadow offset (units): light from the upper left. */
+const SHADOW_DX = 0.05;
+const SHADOW_DY = 0.1;
 const SNAP_MS = 150;
 const FREE_MS = 520;
 const WAVE_GAP = 240;
@@ -115,30 +127,72 @@ function wireRange(d: RingDef): [number, number] {
   return [gapOf(d) - 1 + gapH(d), N - gapH(d)];
 }
 
-function Wire({ d, color, cap }: { d: (r: number) => string; color: string; cap: 'round' | 'butt' }) {
+/**
+ * Tubular shading for a ring wire: a radial gradient centred on the ring, so the light/dark edges stay
+ * put while the sprite rotates (inner edge shaded, a bright band just inside the centre line, a darker
+ * outer flank). Defined once per sprite (ids are unique per sprite for web, where SVG ids are global).
+ */
+function TubeGradient({ id, color, R }: { id: string; color: string; R: number }) {
+  const ro = R + T / 2 + 0.012;
+  const f = (r: number) => Math.max(0, Math.min(1, r / ro)).toFixed(4);
+  return (
+    <RadialGradient id={id} cx={0} cy={0} r={ro} fx={0} fy={0} gradientUnits="userSpaceOnUse">
+      <Stop offset={f(R - T / 2 - 0.012)} stopColor={darken(color, 0.3)} />
+      <Stop offset={f(R - T * 0.28)} stopColor={lighten(color, 0.42)} />
+      <Stop offset={f(R - T * 0.05)} stopColor={lighten(color, 0.08)} />
+      <Stop offset={f(R + T * 0.25)} stopColor={color} />
+      <Stop offset="1" stopColor={darken(color, 0.38)} />
+    </RadialGradient>
+  );
+}
+
+/**
+ * One glossy wire: dark rim, flat base (fallback if gradients are unsupported), tube gradient, a broad
+ * soft sheen and a crisp specular highlight line just inside the centre line.
+ */
+function Wire({ d, color, grad, cap }: { d: (r: number) => string; color: string; grad: string; cap: 'round' | 'butt' }) {
   return (
     <G>
-      <Path d={d(0)} stroke={darken(color, 0.3)} strokeWidth={T + 0.035} strokeLinecap={cap} fill="none" />
+      <Path d={d(0)} stroke={darken(color, 0.5)} strokeOpacity={0.6} strokeWidth={T + 0.04} strokeLinecap={cap} fill="none" />
       <Path d={d(0)} stroke={color} strokeWidth={T} strokeLinecap={cap} fill="none" />
-      <Path d={d(T * 0.22)} stroke={lighten(color, 0.5)} strokeOpacity={0.75} strokeWidth={T * 0.2} strokeLinecap={cap} fill="none" />
+      <Path d={d(0)} stroke={`url(#${grad})`} strokeWidth={T} strokeLinecap={cap} fill="none" />
+      <Path d={d(-T * 0.17)} stroke="#FFFFFF" strokeOpacity={0.28} strokeWidth={T * 0.3} strokeLinecap={cap} fill="none" />
+      <Path d={d(-T * 0.2)} stroke="#FFFFFF" strokeOpacity={0.85} strokeWidth={T * 0.09} strokeLinecap={cap} fill="none" />
     </G>
   );
 }
 
-const RingArt = memo(function RingArt({ def, color, size, glow, active, shadow }: { def: RingDef; color: string; size: number; glow: boolean; active: boolean; shadow: string }) {
+/** Drop shadow of a ring on the board (sprite is offset down-right and rotates with the ring). */
+const RingShadowArt = memo(function RingShadowArt({ def, size, shadow, strength }: { def: RingDef; size: number; shadow: string; strength: number }) {
+  const R = radiusOf(def);
+  const [a0, a1] = wireRange(def);
+  const d = arc(R, a0, a1);
+  return (
+    <Svg width={size} height={size} viewBox={`${-E} ${-E} ${E * 2} ${E * 2}`}>
+      <Path d={d} stroke={shadow} strokeOpacity={0.07 * strength} strokeWidth={T + 0.2} strokeLinecap="round" fill="none" />
+      <Path d={d} stroke={shadow} strokeOpacity={0.12 * strength} strokeWidth={T + 0.08} strokeLinecap="round" fill="none" />
+      <Path d={d} stroke={shadow} strokeOpacity={0.1 * strength} strokeWidth={T - 0.04} strokeLinecap="round" fill="none" />
+    </Svg>
+  );
+});
+
+const RingArt = memo(function RingArt({ id, def, color, size, glow, active }: { id: string; def: RingDef; color: string; size: number; glow: boolean; active: boolean }) {
   const R = radiusOf(def);
   const [a0, a1] = wireRange(def);
   const d = (dr: number) => arc(R + dr, a0, a1);
   const kind = kindOf(def);
   const c = glow ? FREE : color;
   const back = (gapOf(def) - 1) / 2 + N / 2; // local slot opposite the gap
+  const grad = `tube_${id}`;
   return (
     <Svg width={size} height={size} viewBox={`${-E} ${-E} ${E * 2} ${E * 2}`}>
-      <Path d={arc(R, a0, a1, 0.03, 0.06)} stroke={shadow} strokeOpacity={0.12} strokeWidth={T + 0.05} strokeLinecap="round" fill="none" />
+      <Defs>
+        <TubeGradient id={grad} color={c} R={R} />
+      </Defs>
       {glow || active ? (
         <Path d={d(0)} stroke={glow ? FREE : lighten(color, 0.3)} strokeOpacity={glow ? 0.45 : 0.5} strokeWidth={T + 0.14} strokeLinecap="round" fill="none" />
       ) : null}
-      <Wire d={d} color={c} cap="round" />
+      <Wire d={d} color={c} grad={grad} cap="round" />
       {kind === 'turn'
         ? [-0.22, 0, 0.22].map((o) => {
             const p = pt(R - T * 0.32, back + o);
@@ -162,25 +216,110 @@ const RingArt = memo(function RingArt({ def, color, size, glow, active, shadow }
   );
 });
 
-/** Small wire segment of the over-ring at a crossing, so interlocked rings look woven. */
-const PatchArt = memo(function PatchArt({ slot, color, size }: { slot: number; color: string; size: number }) {
+/**
+ * Segment of the over-ring at a crossing, so interlocked rings read as woven: it casts a soft shadow
+ * band across the ring passing underneath, then redraws the over-ring's shaded wire on top.
+ */
+const PatchArt = memo(function PatchArt({ id, slot, color, size, shadow, strength }: { id: string; slot: number; color: string; size: number; shadow: string; strength: number }) {
+  const grad = `ptube_${id}`;
   return (
     <Svg width={size} height={size} viewBox={`${-E} ${-E} ${E * 2} ${E * 2}`}>
-      <Wire d={(dr) => arc(1 + dr, slot - PATCH, slot + PATCH)} color={color} cap="butt" />
+      <Defs>
+        <TubeGradient id={grad} color={color} R={1} />
+      </Defs>
+      {/* Shadow cast sideways onto the ring underneath: same span as the patch, wider across the wire. */}
+      <Path d={arc(1, slot - PATCH, slot + PATCH)} stroke={shadow} strokeOpacity={0.1 * strength} strokeWidth={T + 0.14} strokeLinecap="butt" fill="none" />
+      <Path d={arc(1, slot - PATCH, slot + PATCH)} stroke={shadow} strokeOpacity={0.16 * strength} strokeWidth={T + 0.06} strokeLinecap="butt" fill="none" />
+      <Wire d={(dr) => arc(1 + dr, slot - PATCH, slot + PATCH)} color={color} grad={grad} cap="butt" />
     </Svg>
   );
 });
 
-/** Tab of a big ring that its nested small ring hangs on (turns with the big ring). */
-const TabArt = memo(function TabArt({ slot, color, size }: { slot: number; color: string; size: number }) {
-  const a = pt(1 - T / 2, slot);
+/*
+ * Collar clips. Every hold (board pin, nest tab) is drawn as a chunky rounded clip gripping the wire:
+ * the clip BLOCK sits under the ring (its lips show on both sides of the wire) and a STRAP wraps over
+ * the wire on top, so the ring reads as clamped. When the ring's gap is on the clip it "pops open":
+ * the strap splits apart and both parts turn green. Local frame: x = along the wire, y = across it
+ * (radial), rotated to the hold's slot.
+ */
+const CLIP_BW = 0.2; // block half-length along the wire
+const CLIP_BH = 0.255; // block half-width across the wire (wire half-thickness is T/2)
+const CLIP_SW = 0.09; // strap half-width
+const clipTone = (ringCol: string) => darken(ringCol, 0.2);
+
+function ClipBlock({ x, y, angle, color, on, ui }: { x: number; y: number; angle: number; color: string; on: boolean; ui: Ui }) {
+  const base = on ? CLIP_ON : color;
+  return (
+    <G>
+      <G transform={`translate(${x + 0.05} ${y + 0.1}) rotate(${angle})`}>
+        <Rect x={-CLIP_BW - 0.03} y={-CLIP_BH - 0.03} width={(CLIP_BW + 0.03) * 2} height={(CLIP_BH + 0.03) * 2} rx={0.12} fill={ui.shadow} opacity={0.1 * ui.shadowK} />
+        <Rect x={-CLIP_BW} y={-CLIP_BH} width={CLIP_BW * 2} height={CLIP_BH * 2} rx={0.09} fill={ui.shadow} opacity={0.14 * ui.shadowK} />
+      </G>
+      <G transform={`translate(${x} ${y}) rotate(${angle})`}>
+        {on ? <Rect x={-CLIP_BW - 0.07} y={-CLIP_BH - 0.07} width={(CLIP_BW + 0.07) * 2} height={(CLIP_BH + 0.07) * 2} rx={0.15} fill={FREE} opacity={0.45} /> : null}
+        <Rect x={-CLIP_BW} y={-CLIP_BH} width={CLIP_BW * 2} height={CLIP_BH * 2} rx={0.09} fill={darken(base, 0.42)} />
+        <Rect x={-CLIP_BW + 0.022} y={-CLIP_BH + 0.022} width={(CLIP_BW - 0.022) * 2} height={(CLIP_BH - 0.022) * 2} rx={0.07} fill={base} />
+        <Rect x={-CLIP_BW + 0.05} y={-CLIP_BH + 0.04} width={(CLIP_BW - 0.05) * 2} height={0.05} rx={0.025} fill="#FFFFFF" opacity={0.45} />
+        <Rect x={-CLIP_BW + 0.05} y={CLIP_BH - 0.07} width={(CLIP_BW - 0.05) * 2} height={0.035} rx={0.017} fill={darken(base, 0.3)} opacity={0.6} />
+      </G>
+    </G>
+  );
+}
+
+function ClipStrap({ x, y, angle, color, on, ui, grad }: { x: number; y: number; angle: number; color: string; on: boolean; ui: Ui; grad: string }) {
+  const len = CLIP_BH + 0.025;
+  const part = (y0: number, h: number, key: string) => (
+    <G key={key}>
+      <Rect x={-CLIP_SW - 0.025} y={y0 - 0.015} width={(CLIP_SW + 0.025) * 2} height={h + 0.05} rx={0.07} fill={ui.shadow} opacity={0.18 * ui.shadowK} />
+      <Rect x={-CLIP_SW} y={y0} width={CLIP_SW * 2} height={h} rx={0.065} fill={darken(on ? CLIP_ON : color, 0.4)} />
+      <Rect x={-CLIP_SW + 0.016} y={y0 + 0.016} width={(CLIP_SW - 0.016) * 2} height={h - 0.032} rx={0.05} fill={on ? CLIP_ON : color} />
+      <Rect x={-CLIP_SW + 0.016} y={y0 + 0.016} width={(CLIP_SW - 0.016) * 2} height={h - 0.032} rx={0.05} fill={`url(#${grad})`} />
+      <Rect x={-CLIP_SW + 0.03} y={y0 + 0.035} width={0.028} height={Math.max(0.01, h - 0.07)} rx={0.014} fill="#FFFFFF" opacity={0.7} />
+    </G>
+  );
+  return (
+    <G transform={`translate(${x} ${y}) rotate(${angle})`}>
+      {on ? [part(-len - 0.07, len * 0.62, 'a'), part(len * 0.38 + 0.07, len * 0.62, 'b')] : part(-len, len * 2, 'm')}
+    </G>
+  );
+}
+
+function StrapGradient({ id, color, on }: { id: string; color: string; on: boolean }) {
+  const c = on ? CLIP_ON : color;
+  return (
+    <LinearGradient id={id} x1="0" y1="0" x2="1" y2="0">
+      <Stop offset="0" stopColor={lighten(c, 0.35)} />
+      <Stop offset="0.45" stopColor={c} />
+      <Stop offset="1" stopColor={darken(c, on ? 0.35 : 0.3)} />
+    </LinearGradient>
+  );
+}
+
+/** Nest tab, lower part (under the rings, turns with the big ring): a stem and the clip block on the small ring. */
+const TabBaseArt = memo(function TabBaseArt({ slot, color, size, on, ui }: { slot: number; color: string; size: number; on: boolean; ui: Ui }) {
+  const a = pt(1, slot);
   const b = pt(R_SMALL, slot);
   return (
     <Svg width={size} height={size} viewBox={`${-E} ${-E} ${E * 2} ${E * 2}`}>
-      <Line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={darken(color, 0.3)} strokeWidth={0.1} strokeLinecap="round" />
-      <Line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={0.065} strokeLinecap="round" />
-      <Circle cx={b.x} cy={b.y} r={0.1} fill={darken(color, 0.3)} />
-      <Circle cx={b.x} cy={b.y} r={0.075} fill={color} />
+      <Line x1={a.x + 0.03} y1={a.y + 0.06} x2={b.x + 0.03} y2={b.y + 0.06} stroke={ui.shadow} strokeOpacity={0.16 * ui.shadowK} strokeWidth={0.17} strokeLinecap="round" />
+      <Line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={darken(color, 0.4)} strokeWidth={0.14} strokeLinecap="round" />
+      <Line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={color} strokeWidth={0.1} strokeLinecap="round" />
+      <Line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#FFFFFF" strokeOpacity={0.5} strokeWidth={0.025} strokeLinecap="round" />
+      <ClipBlock x={b.x} y={b.y} angle={(slot * 360) / N} color={color} on={on} ui={ui} />
+    </Svg>
+  );
+});
+
+/** Nest tab, strap over the small ring's wire. */
+const TabTopArt = memo(function TabTopArt({ id, slot, color, size, on, ui }: { id: string; slot: number; color: string; size: number; on: boolean; ui: Ui }) {
+  const b = pt(R_SMALL, slot);
+  const grad = `tstrap_${id}`;
+  return (
+    <Svg width={size} height={size} viewBox={`${-E} ${-E} ${E * 2} ${E * 2}`}>
+      <Defs>
+        <StrapGradient id={grad} color={color} on={on} />
+      </Defs>
+      <ClipStrap x={b.x} y={b.y} angle={(slot * 360) / N} color={color} on={on} ui={ui} grad={grad} />
     </Svg>
   );
 });
@@ -251,27 +390,43 @@ const Under = memo(function Under({ level, g, removedKey, ui }: { level: Level; 
   );
 });
 
-/** Board pins (on top of the rings). `litKey` marks pins currently inside their ring's gap. */
-const Pins = memo(function Pins({ level, g, removedKey, litKey, ui }: { level: Level; g: Geom; removedKey: string; litKey: string; ui: Ui }) {
+function pinPoints(level: Level) {
+  return level.rings.flatMap((r, i) => (r.pins ?? []).map((p) => ({ ring: i, slot: p, ...pt(1, p, r.x, r.y) })));
+}
+
+/** Board clip blocks (under the rings). Clips of freed rings disappear with them. */
+const ClipBases = memo(function ClipBases({ level, g, removedKey, litKey, colorsKey, ui }: { level: Level; g: Geom; removedKey: string; litKey: string; colorsKey: string; ui: Ui }) {
   const lit = new Set(litKey.split(','));
+  const cols = colorsKey.split(',');
   return (
     <Svg width={g.w} height={g.h} viewBox={g.vb} style={StyleSheet.absoluteFill}>
-      {level.rings.map((r, i) =>
-        removedKey[i] === '1'
-          ? null
-          : (r.pins ?? []).map((p) => {
-              const s = pt(1, p, r.x, r.y);
-              const on = lit.has(`${i}:${p}`);
-              return (
-                <G key={`p${i}_${p}`}>
-                  {on ? <Circle cx={s.x} cy={s.y} r={0.21} fill={FREE} opacity={0.35} /> : null}
-                  <Circle cx={s.x + 0.02} cy={s.y + 0.04} r={0.12} fill={ui.shadow} opacity={0.16} />
-                  <Circle cx={s.x} cy={s.y} r={0.12} fill={on ? '#3E9B58' : ui.pin} />
-                  <Circle cx={s.x - 0.035} cy={s.y - 0.04} r={0.035} fill={ui.pinHi} opacity={0.5} />
-                </G>
-              );
-            }),
+      {pinPoints(level).map(({ ring, slot, x, y }) =>
+        removedKey[ring] === '1' ? null : (
+          <ClipBlock key={`b${ring}_${slot}`} x={x} y={y} angle={(slot * 360) / N} color={clipTone(cols[ring])} on={lit.has(`${ring}:${slot}`)} ui={ui} />
+        ),
       )}
+    </Svg>
+  );
+});
+
+/** Board clip straps (over the rings). `litKey` marks clips inside their ring's gap. */
+const ClipTops = memo(function ClipTops({ level, g, removedKey, litKey, colorsKey, ui }: { level: Level; g: Geom; removedKey: string; litKey: string; colorsKey: string; ui: Ui }) {
+  const lit = new Set(litKey.split(','));
+  const cols = colorsKey.split(',');
+  const pts = pinPoints(level);
+  return (
+    <Svg width={g.w} height={g.h} viewBox={g.vb} style={StyleSheet.absoluteFill}>
+      <Defs>
+        {level.rings.map((_, i) => (
+          <StrapGradient key={i} id={`strap_${i}`} color={clipTone(cols[i])} on={false} />
+        ))}
+        <StrapGradient id="strap_on" color={CLIP_ON} on />
+      </Defs>
+      {pts.map(({ ring, slot, x, y }) => {
+        if (removedKey[ring] === '1') return null;
+        const on = lit.has(`${ring}:${slot}`);
+        return <ClipStrap key={`t${ring}_${slot}`} x={x} y={y} angle={(slot * 360) / N} color={clipTone(cols[ring])} on={on} ui={ui} grad={on ? 'strap_on' : `strap_${ring}`} />;
+      })}
     </Svg>
   );
 });
@@ -288,7 +443,6 @@ type Preview = { state: State; freeing: boolean[] } | null;
 
 function Board({
   level,
-  stage,
   maxW,
   maxH,
   paused,
@@ -297,7 +451,6 @@ function Board({
   onToast,
 }: {
   level: Level;
-  stage: number;
   maxW: number;
   maxH: number;
   paused: boolean;
@@ -604,66 +757,120 @@ function Board({
     const a = anims.list[i];
     return { opacity: a.op, transform: [{ translateX: a.tx }, { translateY: a.ty }, { rotate: a.rotate }] };
   };
+  // Nest tabs: lit when the small ring's gap is on its big ring's tab (shown/preview state).
+  const tabOn = outer.map((o, i) => {
+    if (o < 0 || s.removed[i]) return false;
+    const c = all[i].find((cc) => cc.rides);
+    return !!c && (shown.removed[i] || contactCovered(level, shown, i, c));
+  });
+  const colorsKey = colorsOf.join(',');
   // Big rings first so nested small rings sit inside, on top.
   const order = level.rings.map((_, i) => i).sort((a, b) => Number(!!level.rings[a].small) - Number(!!level.rings[b].small));
 
   return (
     <View style={{ width: g.w }}>
-      <StageHud
-        stage={stage}
-        progress={freed / level.rings.length}
-        right={
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <PressableScale onPress={undo} accessibilityLabel="Undo move" style={[styles.pill, { backgroundColor: ui.pill, opacity: moves ? 1 : 0.4 }]}>
-              <Text style={[styles.pillGlyph, { color: ui.ink }]}>↶</Text>
-            </PressableScale>
-            <View style={[styles.pill, { backgroundColor: ui.pill }]}>
-              <Text style={[styles.moveNum, { color: moves > level.par ? '#D08A5A' : ui.ink }]}>{moves}</Text>
-              <Text style={[styles.moveLbl, { color: ui.soft }]}>PAR {level.par}</Text>
-            </View>
-          </View>
-        }
-      />
+      <View style={styles.hudRow}>
+        <View style={[styles.pill, { backgroundColor: ui.pill, gap: 4, alignItems: 'center' }]} accessibilityLabel={`${freed} of ${level.rings.length} rings free`}>
+          {colorsOf.map((c, i) => (
+            <View key={i} style={[styles.dot, s.removed[i] ? { borderColor: ui.tick, backgroundColor: 'transparent' } : { borderColor: darken(c, 0.3), backgroundColor: c }]} />
+          ))}
+        </View>
+        <View style={{ flex: 1 }} />
+        <PressableScale onPress={undo} accessibilityLabel="Undo move" style={[styles.pill, { backgroundColor: ui.pill, opacity: moves ? 1 : 0.4 }]}>
+          <Text style={[styles.pillGlyph, { color: ui.ink }]}>↶</Text>
+        </PressableScale>
+        <View style={[styles.pill, { backgroundColor: ui.pill }]}>
+          <Text style={[styles.moveNum, { color: moves > level.par ? '#D9772E' : ui.ink }]}>{moves}</Text>
+          <Text style={[styles.moveLbl, { color: ui.soft }]}>PAR {level.par}</Text>
+        </View>
+      </View>
+      <View style={[styles.cardWrap, { shadowColor: ui.cardShade }]}>
       <View
         ref={boardRef}
         collapsable={false}
-        style={[styles.board, { width: g.w, height: g.h, backgroundColor: ui.board, borderColor: ui.edge }]}
+        style={[styles.board, { width: g.w, height: g.h, backgroundColor: ui.card, borderColor: ui.cardEdge }]}
         {...pan.panHandlers}
       >
+        {/* 0. card inner shadow */}
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <CardShade w={g.w} h={g.h} ui={ui} />
+        </View>
+        {/* 1. board fixtures: ticks, gear couplings */}
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
           <Under level={level} g={g} removedKey={removedKey} ui={ui} />
         </View>
-        {order.map((i) => (
-          <Animated.View key={`r${i}`} pointerEvents="none" style={[sprite(i), turned(i)]}>
-            <RingArt
-              def={level.rings[i]}
-              color={colorsOf[i]}
-              size={size}
-              glow={!!preview?.freeing[i]}
-              active={active.includes(i)}
-              shadow={ui.shadow}
-            />
-          </Animated.View>
-        ))}
-        {patches.map((p, j) => (
-          <Animated.View key={`w${j}`} pointerEvents="none" style={[sprite(p.ring), moved(p.ring), { opacity: anims.patchOp[j] }]}>
-            <PatchArt slot={p.slot} color={preview?.freeing[p.ring] ? FREE : colorsOf[p.ring]} size={size} />
-          </Animated.View>
-        ))}
+        {/* 2. clip blocks (under the wires) */}
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <ClipBases level={level} g={g} removedKey={removedKey} litKey={litKey} colorsKey={colorsKey} ui={ui} />
+        </View>
+        {/* 2b. nest tab stems + blocks (turn with their big ring) */}
         {outer.map((o, i) =>
           o < 0 ? null : (
-            <Animated.View key={`tab${o}`} pointerEvents="none" style={[sprite(o), turned(o)]}>
-              <TabArt slot={level.rings[o].tab ?? 0} color={preview?.freeing[i] ? FREE : colorsOf[o]} size={size} />
+            <Animated.View key={`tb${o}`} pointerEvents="none" style={[sprite(o), turned(o)]}>
+              <TabBaseArt slot={level.rings[o].tab ?? 0} color={clipTone(colorsOf[o])} size={size} on={tabOn[i]} ui={ui} />
             </Animated.View>
           ),
         )}
+        {/* 3. ring drop shadows (fall on the card and the clip blocks) */}
+        {order.map((i) => (
+          <Animated.View key={`s${i}`} pointerEvents="none" style={[sprite(i), { marginLeft: SHADOW_DX * g.k, marginTop: SHADOW_DY * g.k }, turned(i)]}>
+            <RingShadowArt def={level.rings[i]} size={size} shadow={ui.shadow} strength={ui.shadowK} />
+          </Animated.View>
+        ))}
+        {/* 4. rings (big first so nested rings sit inside, on top) */}
+        {order.map((i) => (
+          <Animated.View key={`r${i}`} pointerEvents="none" style={[sprite(i), turned(i)]}>
+            <RingArt id={String(i)} def={level.rings[i]} color={colorsOf[i]} size={size} glow={!!preview?.freeing[i]} active={active.includes(i)} />
+          </Animated.View>
+        ))}
+        {/* 5. over-crossings (woven links) */}
+        {patches.map((p, j) => (
+          <Animated.View key={`w${j}`} pointerEvents="none" style={[sprite(p.ring), moved(p.ring), { opacity: anims.patchOp[j] }]}>
+            <PatchArt id={String(j)} slot={p.slot} color={preview?.freeing[p.ring] ? FREE : colorsOf[p.ring]} size={size} shadow={ui.shadow} strength={ui.shadowK} />
+          </Animated.View>
+        ))}
+        {/* 6. nest tab straps over their small rings */}
+        {outer.map((o, i) =>
+          o < 0 ? null : (
+            <Animated.View key={`tt${o}`} pointerEvents="none" style={[sprite(o), turned(o)]}>
+              <TabTopArt id={String(o)} slot={level.rings[o].tab ?? 0} color={clipTone(colorsOf[o])} size={size} on={tabOn[i]} ui={ui} />
+            </Animated.View>
+          ),
+        )}
+        {/* 7. clip straps on top */}
         <View pointerEvents="none" style={StyleSheet.absoluteFill}>
-          <Pins level={level} g={g} removedKey={removedKey} litKey={litKey} ui={ui} />
+          <ClipTops level={level} g={g} removedKey={removedKey} litKey={litKey} colorsKey={colorsKey} ui={ui} />
         </View>
+      </View>
       </View>
     </View>
   );
 }
+
+/** Soft inner shadow along the card's top/left edges and a faint lift along the bottom (pixel space). */
+const CardShade = memo(function CardShade({ w, h, ui }: { w: number; h: number; ui: Ui }) {
+  return (
+    <Svg width={w} height={h}>
+      <Defs>
+        <LinearGradient id="cardTop" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor={ui.cardShade} stopOpacity={0.16} />
+          <Stop offset="1" stopColor={ui.cardShade} stopOpacity={0} />
+        </LinearGradient>
+        <LinearGradient id="cardLeft" x1="0" y1="0" x2="1" y2="0">
+          <Stop offset="0" stopColor={ui.cardShade} stopOpacity={0.09} />
+          <Stop offset="1" stopColor={ui.cardShade} stopOpacity={0} />
+        </LinearGradient>
+        <LinearGradient id="cardBottom" x1="0" y1="1" x2="0" y2="0">
+          <Stop offset="0" stopColor="#FFFFFF" stopOpacity={0.22} />
+          <Stop offset="1" stopColor="#FFFFFF" stopOpacity={0} />
+        </LinearGradient>
+      </Defs>
+      <Rect x={0} y={0} width={w} height={16} fill="url(#cardTop)" />
+      <Rect x={0} y={0} width={12} height={h} fill="url(#cardLeft)" />
+      <Rect x={0} y={h - 14} width={w} height={14} fill="url(#cardBottom)" />
+    </Svg>
+  );
+});
 
 /* ------------------------------------------------------------------ */
 /* Screen                                                              */
@@ -672,6 +879,7 @@ function Board({
 export default function RingsGame({ initialLevel }: GameProps) {
   const progress = useProgress(ID);
   const ui = UI[useThemeMode()];
+  const router = useRouter();
   const { width, height } = useWindowDimensions();
   const [level, setLevel] = useState(() => Math.max(0, Math.min(initialLevel ?? progress.level, LEVELS.length - 1)));
   const [attempt, setAttempt] = useState(0);
@@ -696,7 +904,7 @@ export default function RingsGame({ initialLevel }: GameProps) {
   };
 
   const boardW = Math.max(260, Math.min(width - 24, 560));
-  const boardH = Math.max(240, height - 320);
+  const boardH = Math.max(240, height - 390);
 
   return (
     <GameScreen
@@ -712,11 +920,28 @@ export default function RingsGame({ initialLevel }: GameProps) {
       }
     >
       <Stack.Screen options={{ gestureEnabled: false }} />
-      <View style={{ alignItems: 'center', marginTop: 4 }}>
+      <View style={{ alignItems: 'center', marginTop: 2 }}>
+        <View style={[styles.titleRow, { width: boardW }]}>
+          <View style={styles.titleSide} />
+          <View style={{ flex: 1, alignItems: 'center' }}>
+            <Text style={[styles.levelTitle, { color: ui.title, textShadowColor: ui.titleShadow }]}>Level {level + 1}</Text>
+            <Text numberOfLines={1} style={[styles.levelName, { color: ui.soft }]}>
+              {def.name}
+            </Text>
+          </View>
+          <View style={[styles.titleSide, { alignItems: 'flex-end' }]}>
+            <PressableScale
+              accessibilityLabel="Close game"
+              onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+              style={[styles.close, { backgroundColor: ui.close, borderColor: ui.cardEdge }]}
+            >
+              <Text style={[styles.closeGlyph, { color: ui.ink }]}>✕</Text>
+            </PressableScale>
+          </View>
+        </View>
         <Board
           key={`${level}:${attempt}`}
           level={def}
-          stage={level + 1}
           maxW={boardW}
           maxH={boardH}
           paused={paused || result !== null}
@@ -746,12 +971,40 @@ export default function RingsGame({ initialLevel }: GameProps) {
 }
 
 const styles = StyleSheet.create({
-  board: {
+  cardWrap: {
     marginTop: 6,
-    borderRadius: radius.lg,
-    borderWidth: 1,
+    borderRadius: radius.xl,
+    shadowOffset: { width: 0, height: 6 },
+    shadowOpacity: 0.14,
+    shadowRadius: 14,
+    elevation: 4,
+  },
+  board: {
+    borderRadius: radius.xl,
+    borderWidth: 2,
     overflow: 'hidden',
   },
+  hudRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4, paddingVertical: 6 },
+  dot: { width: 11, height: 11, borderRadius: 6, borderWidth: 2 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 2 },
+  titleSide: { width: 44 },
+  levelTitle: {
+    fontSize: 30,
+    fontWeight: '900',
+    letterSpacing: 0.3,
+    textShadowOffset: { width: 0, height: 2 },
+    textShadowRadius: 1,
+  },
+  levelName: { fontSize: 12, fontWeight: '700', marginTop: -2 },
+  close: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  closeGlyph: { fontSize: 16, fontWeight: '900' },
   pill: {
     flexDirection: 'row',
     alignItems: 'baseline',

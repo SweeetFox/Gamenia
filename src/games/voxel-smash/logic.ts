@@ -1,25 +1,20 @@
-import { dealPods, DOCK_SIZE, key, type Model, type Pod, type Voxel } from './models';
+import { makeGrid, makeSurface, removeVoxel, type Surface } from './geometry';
+import { dealPods, DOCK_SIZE, type Model, type Pod } from './models';
 
 /**
  * A cube is hittable once it's on the surface — any of its six neighbours is empty. The player can
  * orbit the model freely, so every surface cube can be brought into view; the game itself only
- * fires at cubes that are actually visible from the current camera (see geometry.visibleCells).
+ * fires at cubes that are actually visible from the current camera (see geometry.Visibility).
+ * `Surface` keeps per-colour exposed lists incrementally, so these checks are O(1).
  */
-export function isExposed(v: Voxel, set: Map<string, Voxel>) {
-  return (
-    !set.has(`${v.x - 1},${v.y},${v.z}`) ||
-    !set.has(`${v.x + 1},${v.y},${v.z}`) ||
-    !set.has(`${v.x},${v.y - 1},${v.z}`) ||
-    !set.has(`${v.x},${v.y + 1},${v.z}`) ||
-    !set.has(`${v.x},${v.y},${v.z - 1}`) ||
-    !set.has(`${v.x},${v.y},${v.z + 1}`)
-  );
-}
+export const surfaceFor = (model: Model) => makeSurface(makeGrid(model.w, model.depth, model.h, model.voxels));
 
-export function exposedOfColor(set: Map<string, Voxel>, color: string) {
-  const out: Voxel[] = [];
-  for (const v of set.values()) if (v.c === color && isExposed(v, set)) out.push(v);
-  return out;
+export const colorIndex = (S: Surface, color: string) => S.g.colors.indexOf(color);
+
+/** Exposed (hittable from some angle) cubes of a colour. */
+export function exposedCount(S: Surface, color: string) {
+  const c = colorIndex(S, color);
+  return c < 0 ? 0 : S.n[c];
 }
 
 /**
@@ -27,8 +22,8 @@ export function exposedOfColor(set: Map<string, Voxel>, color: string) {
  * remaining cube of that colour is on the surface). With every colour present on the surface this
  * never triggers — rotate the model to bring the right colour into view instead.
  */
-export function isJammed(dock: (Pod | null)[], set: Map<string, Voxel>) {
-  return dock.every((p) => p !== null) && dock.every((p) => exposedOfColor(set, p!.color).length === 0);
+export function isJammed(dock: (Pod | null)[], S: Surface) {
+  return dock.every((p) => p !== null) && dock.every((p) => exposedCount(S, p!.color) === 0);
 }
 
 /**
@@ -37,31 +32,41 @@ export function isJammed(dock: (Pod | null)[], set: Map<string, Voxel>) {
  * The bot only parks a not-yet-useful pod when nothing else can happen.
  */
 export function greedySolvable(model: Model, columns: Pod[][], allowPark = true): boolean {
-  const set = new Map(model.voxels.map((v) => [key(v), v] as const));
-  const cols = columns.map((l) => l.map((c) => ({ ...c })));
-  let dock: Pod[] = [];
-  for (let guard = 0; guard < 20000; guard++) {
+  const S = surfaceFor(model);
+  const g = S.g;
+  const cols = columns.map((l) => l.map((p) => ({ ci: g.colors.indexOf(p.color), ammo: p.ammo })));
+  const heads = cols.map(() => 0);
+  let dock: { ci: number; ammo: number }[] = [];
+  for (let guard = 0; guard < 200000; guard++) {
     let fired = false;
-    for (const c of dock) {
-      const t = exposedOfColor(set, c.color)[0];
-      if (t) {
-        set.delete(key(t));
-        c.ammo--;
+    for (const p of dock) {
+      const n = S.n[p.ci];
+      if (n > 0) {
+        removeVoxel(S, S.list[p.ci][n - 1]);
+        p.ammo--;
         fired = true;
       }
     }
-    dock = dock.filter((c) => c.ammo > 0);
-    if (set.size === 0) return true;
+    if (fired) dock = dock.filter((p) => p.ammo > 0);
+    if (g.count === 0) return true;
     let deployed = false;
     if (dock.length < DOCK_SIZE) {
-      const fronts = cols.map((l, i) => ({ c: l[0], i })).filter((f) => f.c);
-      const useful = fronts
-        .map((f) => ({ ...f, n: exposedOfColor(set, f.c.color).length }))
-        .filter((f) => f.n > 0)
-        .sort((a, b) => b.n - a.n);
-      const pick = useful[0] ?? (!fired && allowPark ? fronts[0] : undefined);
-      if (pick) {
-        dock.push(cols[pick.i].shift()!);
+      let best = -1;
+      let bestN = 0;
+      let firstFront = -1;
+      for (let i = 0; i < cols.length; i++) {
+        const p = cols[i][heads[i]];
+        if (!p) continue;
+        if (firstFront < 0) firstFront = i;
+        const n = S.n[p.ci];
+        if (n > bestN) {
+          bestN = n;
+          best = i;
+        }
+      }
+      const pick = best >= 0 ? best : !fired && allowPark ? firstFront : -1;
+      if (pick >= 0) {
+        dock.push(cols[pick][heads[pick]++]);
         deployed = true;
       }
     }

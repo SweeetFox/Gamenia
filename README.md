@@ -14,14 +14,14 @@ nickname, avatar badge, stats aggregated from local saves, and Theme / Sound / H
 | 📌 Pin Pull Rescue | Torch-lit stone dungeon: pull gold-ring pins, then gravity, boulders, lava and beasts resolve | 20 stages |
 | 🗼 Tower Climb | Night-sky castle towers: the hero (blue badge) hops room to room, absorbing weaker monsters (red badges); swords ×/÷, poison − | 20 stages |
 | 🔫 Squad Runner | **Real 3D** (three.js on expo-gl): chibi blue-helmet squad runs a sea bridge, auto-firing at red-helmet waves; shoot counter barrels for weapon drops, grow through glowing math gates, beat the boss | 15 stages |
-| 🧊 Voxel Smash | Free 360° trackball orbit of a 3D voxel model. Tap front-row pods in a 5 × 3 grid into the 5-star dock; they fire at cubes of their colour that are in view | 15 models |
-| ⭕ Rotate Rings | Spin concentric segmented rings (some linked, some pinned) to line up gaps and let the balls escape | 20 stages (BFS-verified par) |
+| 🧊 Voxel Smash | Free 360° trackball orbit of a 1,000+ cube 3D voxel sculpture. Tap front-row pods in a 5 × 3 grid into the 5-star dock; they fire at cubes of their colour that are in view. Incremental exposed-face tracking + greedy-meshed SVG paths keep it smooth | 15 models (1,274–1,546 cubes each) |
 | 🔢 2048 | Spring-animated 4×4 merge puzzle with undo, Keep Playing and a Quick 512 challenge | Endless |
 | 💎 Jewel Coloring | Colour-by-number mosaics painted with faceted gems; progress saved per artwork | 15 artworks |
-| 💠 Jewel Pile Match | Large shaded 24×24–32×32 mosaic figures split into piles that all start in a wrong colour: swap piles, stash gems in the tray, place supply gems; Wand / Brush / Magnet boosters, pinch-zoom & pan | 20 figures (constructive-solver par) |
-| 🔗 Rings | One-finger interlocked/nested notched rings: turn each so its gap clears its pins and links, with couplings and bolted rings | 25 stages (BFS-verified par) |
-| 🃏 Math Solitaire | Equation-card solitaire: send cards whose value equals a foundation target home, stack equal values, deck, `+` reserve, undo & hints | Endless random deals (6–7 columns, 3–4 targets; each deal solver-proven winnable) |
+| 💠 Jewel Mosaic | 32×32–40×40 cute pixel art where every socket starts with a wrong-colour jewel: tap to lift a flood-filled same-colour batch into stacked tray slots (only the top batch is usable), tap a batch to drop it into matching empty sockets; lose when the tray is full and nothing fits. Wand / Roller / Magnet, pinch-zoom & pan, auto save/resume | 10 artworks (strategy-proven winnable) |
+| 🔗 Rings | Glossy open C-rings on a cream card, gripped by chunky collar clips that pop open when a gap lines up; one-finger rotation, couplings, nests and bolted rings | 25 stages (BFS-verified par) |
+| 🃏 Math Solitaire | Equation-card solitaire with Easy (4 targets × 5 = 20 cards) / Medium (5 × 6 = 30) / Hard (6 × 6–8 = 42–48) modes; every dealt card belongs to a target; tap a card to select it, tap a destination to place it (no destination highlights); one target pile at a time, capped equal-value stacks | Endless random deals (each solver-proven winnable) |
 | 🪙 Coin Bounce | Idle physics coin machine: pads, bumpers, multiplier wheels; Enhance Pad / Add Coin / Merge / Wheels upgrades, tap-to-boost, stage progression | Endless, saved |
+| ♠️ Solitaire | Classic Klondike: Draw 1 / Draw 3, tap to select then tap a pile (no destination highlights) or drag-and-drop, unlimited undo, hints, auto-flip, auto-complete cascade, mid-game resume, win/streak stats | Endless random deals |
 
 ## Run it
 
@@ -61,7 +61,7 @@ so no Mac or paid Apple account is needed. Steps: `npm ci` → `expo prebuild --
 
 Free Apple ID limits: apps expire after **7 days** (re-sideload to refresh; installing over the existing app normally keeps your saves) and you can
 have at most 3 sideloaded apps at a time. App identity is set in `app.json`: bundle id `com.sahav.gamenia`,
-version `1.0.0`, build `1`. Bump `ios.buildNumber` when you want to tell builds apart.
+version `1.1.0`, build `2`. Bump `ios.buildNumber` when you want to tell builds apart.
 
 ## Quality checks
 
@@ -69,8 +69,8 @@ version `1.0.0`, build `1`. Bump `ios.buildNumber` when you want to tell builds 
 npm run typecheck       # tsc --noEmit
 npm run lint            # expo lint
 npm run verify-levels   # brute-forces every Pin Pull pin order, solves every Tower stage, checks Farkle scoring,
-                        # proves every Voxel deal clearable, solves Rotate Rings / Rings / Jewel Pile / Math
-                        # Solitaire levels, sanity-checks Coin Bounce physics + economy, and level counts
+                        # proves every Voxel deal clearable, solves Rings levels, proves Math Solitaire deals
+                        # (all 3 modes), checks Jewel Mosaic art integrity, Klondike rules, Coin Bounce physics
 npm run sim-squad       # headless bots play all Squad Runner stages (balance check)
 npm run sounds          # regenerate the synthesized SFX in assets/sounds
 ```
@@ -110,15 +110,15 @@ src/
     tower-climb/       stages.ts (pure rules), TowerGame.tsx (SVG castles/icons, native-driver hero hop)
     squad-runner/      engine.ts (pure sim), scene3d.ts (three.js scene: instanced chibi soldiers, barrels, gates,
                        seven-segment 3D glyph text), SquadGame.tsx (expo-gl GLView + rAF loop, memo HUD)
-    rotate-rings/      logic.ts (discrete ring/ball rules), levels.ts, verify.ts (BFS par), RotateRingsGame.tsx
     2048/              logic.ts (pure merge rules), Game2048.tsx (native-driver tile animations, undo, modes)
     jewel-coloring/    artworks.ts (mosaics + bitset save format), verify.ts, JewelColoringGame.tsx
-    voxel-smash/       models.ts (extruded pixel sprites + pod dealing), logic.ts (surface rule, jam rule, greedy solver),
-                       geometry.ts (orbit camera, face culling + layering, ray-marched visibility),
-                       VoxelGame.tsx (drag-to-orbit 3D voxel SVG, dock, pod grid)
-    jewel-pile/        art.ts (procedural shaded figures), logic.ts (piles, rules, constructive solver, boosters), levels.ts, verify.ts, JewelPileGame.tsx
+    voxel-smash/       models.ts (3D primitive sculptures + pod dealing), geometry.ts (exposed-face masks, depth layering, greedy
+                       meshing into per-colour paths, voxel ray aiming), logic.ts (jam rule, greedy solver), verify.ts, VoxelGame.tsx
+    jewel-pile/        Jewel Mosaic: levels.ts (JSON-style palette + grid + gem counts, generated by scripts/gen-jewel-mosaic.mts),
+                       logic.ts (flood-fill batches, stacked tray, deploy, lose rule, reference strategy, save), sfx.ts, verify.ts, JewelMosaicGame.tsx
     rings/             logic.ts (rings, holds, couplings, gesture maths), levels.ts, verify.ts (BFS), RingsGame.tsx
-    math-solitaire/    logic.ts (rules + DFS solver used for hints), deal.ts (seeded generate-and-prove deals), verify.ts, MathSolitaireGame.tsx
+    math-solitaire/    logic.ts (rules + DFS solver used for hints), deal.ts (seeded per-mode generate-and-prove deals), verify.ts, MathSolitaireGame.tsx
+    solitaire/         Klondike: logic.ts (rules, hints, auto-complete, move encoding), deal.ts, layout.ts, CardView.tsx, verify.ts, SolitaireGame.tsx
     coin-bounce/       physics.ts (120 Hz circle/segment sim), economy.ts (costs, tiers, save), verify.ts, CoinBounceGame.tsx
     help.ts            per-game "How to play" content for the header ? sheet
 scripts/               level verifier, squad balance sim, SFX generator, iPhone web preview

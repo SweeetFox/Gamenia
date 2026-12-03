@@ -15,7 +15,7 @@ const selectGames = (s: SaveState) => s.games;
 function progressLabel(g: GameMeta, p?: GameProgress) {
   if (!p) return 'New';
   if (g.levels) return `Lv ${Math.min(p.level + 1, g.levels)}/${g.levels}`;
-  if (g.id === 'farkle' || g.id === 'msolitaire') return `${p.wins} wins`;
+  if (g.id === 'farkle' || g.id === 'msolitaire' || g.id === 'klondike') return `${p.wins} wins`;
   if (g.id === 'coinbounce') return p.best ? `Stage ${p.best}` : 'New';
   return p.best ? `Best ${p.best}` : 'New';
 }

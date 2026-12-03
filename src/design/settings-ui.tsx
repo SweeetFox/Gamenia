@@ -5,8 +5,8 @@ import { setThemeSetting, useThemeMode } from '@/storage/store';
 import { haptics } from './haptics';
 import { colors } from './theme';
 
-/** App version from app.json (`expo.version`), e.g. "v1.0.0". */
-export const APP_VERSION = `v${Constants.expoConfig?.version ?? '1.0.0'}`;
+/** App version from app.json (`expo.version`), e.g. "v1.1.0". */
+export const APP_VERSION = `v${Constants.expoConfig?.version ?? '1.1.0'}`;
 
 /** Tiny, low-contrast version label for corners. */
 export function VersionLabel({ style }: { style?: StyleProp<TextStyle> }) {

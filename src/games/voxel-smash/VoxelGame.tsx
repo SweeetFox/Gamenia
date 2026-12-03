@@ -1,9 +1,10 @@
 import { Stack } from 'expo-router';
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Defs, Ellipse, G, Line, LinearGradient, Path, Polygon, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
+import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, Polygon, RadialGradient, Rect, Stop, Text as SvgText } from 'react-native-svg';
 import { GameHeader, GameScreen, IconPill, ResultOverlay } from '@/design/components';
 import { haptics } from '@/design/haptics';
+import { rng } from '@/design/random';
 import { StageHud } from '@/design/hud';
 import { playSound } from '@/design/sound';
 import { useGameLoop } from '@/design/useGameLoop';
@@ -11,37 +12,30 @@ import { colors, darken, lighten, radius } from '@/design/theme';
 import type { GameProps } from '@/games';
 import { HELP } from '@/games/help';
 import { recordLevelStars, recordWin, useProgress, useThemeMode } from '@/storage/store';
-import {
-  basis,
-  boundRadius,
-  buildFaces,
-  colorAt,
-  coords,
-  DEFAULT_CAMERA,
-  isExposed,
-  layerFaces,
-  makeGrid,
-  NORMALS,
-  orbit,
-  projectCell,
-  removeCell,
-  visibleCells,
-  type Basis,
-  type Grid,
-} from './geometry';
-import { solvableDeal } from './logic';
+import { basis, boundRadius, cellScreen, DEFAULT_CAMERA, Mesher, NORMALS, orbitInPlace, removeVoxel, Visibility, type Basis, type Surface } from './geometry';
+import { solvableDeal, surfaceFor } from './logic';
 import { COLUMNS, DOCK_SIZE, MODELS, PALETTE, ROWS, type Model, type Pod } from './models';
 
 const ID = 'voxel';
-const FIRE_INTERVAL = 0.07;
-const FLIGHT = 0.2;
+const FLIGHT = 0.16;
 const GAP = 8;
 const SLATE = '#2F3340';
 const ROTATE_SPEED = 0.011;
+/** Fire cadence scales with model size so a 1,000+ cube level still plays in ~1–2 minutes. */
+const BASE_RATE = 14;
+const REF_CUBES = 350;
+const MAX_SHOTS_PER_FRAME = 3;
+const SHOT_CAP = 160;
+const BIT_CAP = 60;
+const BIT_LIFE = 0.5;
+/** Throttles: aim-visibility refresh, model redraw for removals only, HUD/dock labels. */
+const VIS_INTERVAL = 0.08;
+const REDRAW_INTERVAL = 1 / 30;
+const HUD_INTERVAL = 0.08;
 
-type DockPod = Pod & { cd: number; firedAt: number };
-type Shot = { idx: number; color: string; t0: number; slot: number };
-type Bit = { x: number; y: number; vx: number; vy: number; color: string; t0: number; s: number };
+type DockPod = Pod & { ci: number; cd: number; firedAt: number };
+type Shot = { idx: number; ci: number; t0: number; slot: number };
+type Bit = { x: number; y: number; vx: number; vy: number; ci: number; t0: number };
 
 /* ------------------------------------------------------------------ */
 /* 3D model layer                                                       */
@@ -55,7 +49,7 @@ function shade(base: string, q: number) {
   if (!v) {
     const t = q - 0.8;
     const fill = t >= 0 ? lighten(base, t * 1.3) : darken(base, -t * 1.15);
-    v = { fill, stroke: darken(base, 0.42) };
+    v = { fill, stroke: darken(fill, 0.14) };
     fillCache.set(k, v);
   }
   return v;
@@ -72,60 +66,41 @@ function lightIntensities(b: Basis) {
 }
 
 /**
- * Exposed, camera-facing faces only, painted back → front. Faces are grouped into non-overlapping
- * layers and each layer is drawn as one <Path> per colour, so even big models stay at a few dozen
- * SVG nodes while orbiting.
+ * Exposed, camera-facing faces only, painted back → front as a few dozen merged <Path>s (one per
+ * layer × colour × face direction; see geometry.Mesher). Redraws only when `drawVersion` changes.
  */
 const ModelLayer = memo(function ModelLayer({
-  grid,
-  version,
-  orient,
-  camVersion,
+  mesher,
+  cam,
+  drawVersion,
   a,
   cx,
   cy,
   w,
   h,
 }: {
-  grid: Grid;
-  version: number;
-  orient: Basis;
-  camVersion: number;
+  mesher: Mesher;
+  cam: Basis;
+  drawVersion: number;
   a: number;
   cx: number;
   cy: number;
   w: number;
   h: number;
 }) {
-  void version; // grid is mutated in place; `version` tells memo when to redraw
-  void camVersion; // `orient` is replaced on every drag move; the counter keeps memo honest
-  const b = orient;
-  const faces = buildFaces(grid, b);
-  const layers = layerFaces(faces);
-  const light = lightIntensities(b);
-  const groups = new Map<string, { layer: number; fill: string; stroke: string; d: string[] }>();
-  for (let i = 0; i < faces.length; i++) {
-    const f = faces[i];
-    const base = PALETTE[grid.colors[f.color]];
-    const q = light[f.normal];
-    const k = `${layers[i]}|${base}|${q}`;
-    let gEntry = groups.get(k);
-    if (!gEntry) {
-      const s = shade(base, q);
-      gEntry = { layer: layers[i], fill: s.fill, stroke: s.stroke, d: [] };
-      groups.set(k, gEntry);
-    }
-    const p = f.pts;
-    gEntry.d.push(
-      `M${(cx + p[0] * a).toFixed(1)} ${(cy + p[1] * a).toFixed(1)}L${(cx + p[2] * a).toFixed(1)} ${(cy + p[3] * a).toFixed(1)}L${(cx + p[4] * a).toFixed(1)} ${(cy + p[5] * a).toFixed(1)}L${(cx + p[6] * a).toFixed(1)} ${(cy + p[7] * a).toFixed(1)}Z`,
-    );
+  void drawVersion; // the surface + camera are mutated in place; the counter tells memo when to redraw
+  const n = mesher.build(cam, a, cx, cy);
+  const light = lightIntensities(cam);
+  const names = mesher.S.g.colors;
+  const sw = Math.max(0.4, a * 0.05);
+  const nodes: ReactNode[] = [];
+  for (let i = 0; i < n; i++) {
+    const gr = mesher.groups[i];
+    const s = shade(PALETTE[names[gr.color]], light[gr.dir]);
+    nodes.push(<Path key={i} d={gr.d} fill={s.fill} stroke={s.stroke} strokeWidth={sw} strokeLinejoin="round" />);
   }
-  const ordered = [...groups.values()].sort((x, y) => x.layer - y.layer);
-  const sw = Math.max(0.5, a * 0.055);
-  const shadowW = a * Math.max(grid.w, grid.d) * 0.62;
-  const nodes: ReactNode[] = ordered.map((gEntry, i) => (
-    <Path key={i} d={gEntry.d.join('')} fill={gEntry.fill} stroke={gEntry.stroke} strokeWidth={sw} strokeLinejoin="round" />
-  ));
+  const g = mesher.S.g;
+  const shadowW = a * Math.max(g.w, g.d) * 0.6;
   return (
     <Svg width={w} height={h} style={StyleSheet.absoluteFill} pointerEvents="none">
       <Ellipse cx={cx} cy={h - 18} rx={shadowW} ry={9} fill="rgba(0,0,0,0.3)" />
@@ -148,7 +123,7 @@ const PodBody = memo(function PodBody({ color, ammo, size, recoil, state }: { co
   // Black pods get a lighter rim so they stay legible on the dark slate.
   const outline = color === 'black' ? '#6A7080' : darken(base, 0.55);
   const label = String(ammo);
-  const fs = label.length > 2 ? 17 : 21;
+  const fs = label.length > 3 ? 13 : label.length > 2 ? 17 : 21;
   return (
     <Svg width={size} height={size} viewBox="0 0 60 60">
       <Defs>
@@ -247,6 +222,22 @@ const Star = memo(function Star({ size }: { size: number }) {
   );
 });
 
+type DockView = { pod: Pod; state: PodState; recoil: boolean } | null;
+
+/** 5-slot dock; re-renders only when its coarse signature (pods, shown ammo, states) changes. */
+const Dock = memo(function Dock({ slots, sig, slot }: { slots: DockView[]; sig: string; slot: number }) {
+  void sig;
+  return (
+    <>
+      {slots.map((d, i) => (
+        <View key={i} style={[styles.slot, { width: slot, height: slot }, d?.state === 'live' && styles.slotWait, d?.state === 'risk' && styles.slotIdle]}>
+          {d ? <DockedPod key={d.pod.id} pod={d.pod} size={slot - 6} recoil={d.recoil} state={d.state} /> : <Star size={slot * 0.62} />}
+        </View>
+      ))}
+    </>
+  );
+});
+
 /**
  * Front-row pods show their state at a glance: bright green = that colour is in view right now;
  * soft green = it's on the model, rotate to find it; red = nothing of that colour can be hit.
@@ -297,6 +288,37 @@ const PodGrid = memo(function PodGrid({
   );
 });
 
+const Hud = memo(function Hud({ stage, progress, count }: { stage: number; progress: number; count: number }) {
+  return (
+    <StageHud
+      stage={stage}
+      progress={progress}
+      right={
+        <View style={styles.cubesPill}>
+          <Text style={styles.cubesText}>{count}</Text>
+          <Text style={styles.cubesLabel}>cubes</Text>
+        </View>
+      }
+    />
+  );
+});
+
+const Hint = memo(function Hint({ mode }: { mode: 'drag' | 'wait' | null }) {
+  if (mode === 'drag')
+    return (
+      <View pointerEvents="none" style={styles.hintPill}>
+        <Text style={styles.hintText}>↻ Drag to rotate</Text>
+      </View>
+    );
+  if (mode === 'wait')
+    return (
+      <View pointerEvents="none" style={[styles.hintPill, { backgroundColor: 'rgba(75,224,138,0.9)' }]}>
+        <Text style={[styles.hintText, { color: '#0B3D24' }]}>↻ Rotate to bring docked colours into view</Text>
+      </View>
+    );
+  return null;
+});
+
 /* ------------------------------------------------------------------ */
 /* Board: owns the simulation + rAF loop                                */
 /* ------------------------------------------------------------------ */
@@ -304,50 +326,101 @@ const PodGrid = memo(function PodGrid({
 type World = ReturnType<typeof createWorld>;
 
 function createWorld(model: Model, level: number, attempt: number) {
+  const S: Surface = surfaceFor(model);
+  const total = model.voxels.length;
   return {
-    grid: makeGrid(model.w, model.depth, model.h, model.voxels),
+    S,
+    mesher: new Mesher(S),
+    vis: new Visibility(S),
+    /** Cubes with a shot already in flight. */
+    taken: new Uint8Array(S.g.cells.length),
     cols: solvableDeal(model, level, attempt),
     dock: Array<DockPod | null>(DOCK_SIZE).fill(null),
-    shots: [] as Shot[],
-    bits: [] as Bit[],
-    targeted: new Set<number>(),
+    /** Pooled shots / debris (swap-remove, never reallocated). */
+    shots: Array.from({ length: SHOT_CAP }, (): Shot => ({ idx: 0, ci: 0, t0: 0, slot: 0 })),
+    shotN: 0,
+    bits: Array.from({ length: BIT_CAP }, (): Bit => ({ x: 0, y: 0, vx: 0, vy: 0, ci: 0, t0: 0 })),
+    bitN: 0,
+    /** Seeded so debris is deterministic (and render-pure). */
+    rand: rng(level * 7919 + attempt * 31 + 7),
+    rate: Math.min(75, Math.max(BASE_RATE, (BASE_RATE * total) / REF_CUBES)),
     /** Free trackball orientation (no pitch clamps — the model can tumble all the way round). */
     cam: basis(DEFAULT_CAMERA) as Basis,
     camVersion: 0,
     lastDrag: { dx: 0, dy: 0 },
     dragged: false,
     t: 0,
-    version: 0,
-    gridVersion: 0,
-    /** Cached camera visibility (recomputed when the model or camera changes). */
-    vis: new Set<number>(),
-    visKey: '',
-    /** Colours with at least one surface cube (recomputed per model change). */
+    /** Model redraw bookkeeping. */
+    drawVersion: 0,
+    drawnCam: 0,
+    drawnTopo: 0,
+    drawAt: 0,
+    /** Aim visibility bookkeeping. */
+    visCam: -1,
+    visTopo: -1,
+    visAt: -1,
+    inView: '',
     onModel: '',
-    onModelVersion: -1,
+    onModelTopo: -1,
+    /** Coarse HUD state (refreshed at ~12 Hz or on dock events). */
+    hudAt: -1,
+    hudCount: total,
+    dockSig: '',
+    dockView: Array<DockView>(DOCK_SIZE).fill(null),
+    gridVersion: 0,
     ended: false,
   };
 }
 
-function refreshCaches(s: World) {
-  const key = `${s.version}|${s.camVersion}`;
-  if (s.visKey !== key) {
-    s.vis = visibleCells(s.grid, s.cam);
-    s.visKey = key;
+function colorList(S: Surface, has: (c: number) => boolean) {
+  const out: string[] = [];
+  S.g.colors.forEach((name, c) => {
+    if (has(c)) out.push(name);
+  });
+  return out.sort().join(',');
+}
+
+/** Refresh aim visibility (throttled) and the colour summaries the pods display. */
+function refreshCaches(s: World, force = false) {
+  const S = s.S;
+  if ((s.visCam !== s.camVersion || s.visTopo !== S.version) && (force || s.t - s.visAt >= VIS_INTERVAL || s.visAt < 0)) {
+    s.vis.compute(S, s.cam);
+    s.visCam = s.camVersion;
+    s.visTopo = S.version;
+    s.visAt = s.t;
+    s.inView = colorList(S, (c) => s.vis.has(S, c, s.taken) || anyInFlight(s, c));
   }
-  if (s.onModelVersion !== s.version) {
-    const g = s.grid;
-    const set = new Set<string>();
-    for (let idx = 0; idx < g.cells.length; idx++) {
-      if (!g.cells[idx]) continue;
-      const c = g.colors[g.cells[idx] - 1];
-      if (set.has(c)) continue;
-      const [x, y, z] = coords(g, idx);
-      if (isExposed(g, x, y, z)) set.add(c);
+  if (s.onModelTopo !== S.version) {
+    s.onModel = colorList(S, (c) => S.n[c] > 0);
+    s.onModelTopo = S.version;
+  }
+}
+
+/** A colour whose last visible cubes are all targeted still counts as "in view" until they land. */
+function anyInFlight(s: World, c: number) {
+  for (let i = 0; i < s.shotN; i++) if (s.shots[i].ci === c) return true;
+  return false;
+}
+
+function refreshHud(s: World) {
+  const viewSet = new Set(s.inView.split(','));
+  const modelSet = new Set(s.onModel.split(','));
+  let sig = '';
+  for (let i = 0; i < DOCK_SIZE; i++) {
+    const p = s.dock[i];
+    if (!p) {
+      s.dockView[i] = null;
+      sig += '-|';
+      continue;
     }
-    s.onModel = [...set].sort().join(',');
-    s.onModelVersion = s.version;
+    const state: PodState = viewSet.has(p.color) ? undefined : modelSet.has(p.color) ? 'live' : 'risk';
+    const recoil = s.t - p.firedAt < 0.06;
+    s.dockView[i] = { pod: { id: p.id, color: p.color, ammo: p.ammo }, state, recoil };
+    sig += `${p.id}:${p.ammo}:${state ?? ''}:${recoil ? 1 : 0}|`;
   }
+  s.dockSig = sig;
+  s.hudCount = s.S.g.count;
+  s.hudAt = s.t;
 }
 
 function Board({
@@ -366,8 +439,13 @@ function Board({
   const shake = useRef(new Animated.Value(0)).current;
   // Mutable game world (rAF-driven), created once per Board mount.
   const world = useRef<World | null>(null);
-  if (!world.current) world.current = createWorld(model, level, attempt);
+  if (!world.current) {
+    world.current = createWorld(model, level, attempt);
+    refreshCaches(world.current, true);
+    refreshHud(world.current);
+  }
   const s = world.current;
+  const scratch = useRef({ x: 0, y: 0, depth: 0 }).current;
 
   // Layout
   const W = size.w;
@@ -377,96 +455,120 @@ function Board({
   const dockH = slot + 18;
   const modelH = Math.max(140, size.h - gridH - dockH - 8);
   const dockX0 = (W - (DOCK_SIZE * slot + (DOCK_SIZE - 1) * GAP)) / 2;
-  const slotCenter = (i: number) => ({ x: dockX0 + i * (slot + GAP) + slot / 2, y: modelH + 9 + slot * 0.2 });
+  const slotX = (i: number) => dockX0 + i * (slot + GAP) + slot / 2;
+  const slotY = modelH + 9 + slot * 0.2;
 
-  // Zoom so the model never clips while orbiting.
-  const R = boundRadius(s.grid);
-  // The bounding sphere is conservative (box corners rarely all line up), so zoom in a touch.
+  // Zoom so the model never clips while orbiting (the bounding sphere is conservative: zoom in a touch).
+  const R = boundRadius(s.S.g);
   const a = W ? (Math.min(W * 0.96, modelH - 20) / (2 * R)) * 1.12 : 1;
   const mcx = W / 2;
   const mcy = (modelH - 10) / 2;
-  const toScreen = (b: Basis, idx: number) => {
-    const [x, y, z] = coords(s.grid, idx);
-    const p = projectCell(s.grid, b, x, y, z);
-    return { x: mcx + p.sx * a, y: mcy + p.sy * a, depth: p.depth };
-  };
 
   useGameLoop((dt) => {
     const s = world.current!;
+    const S = s.S;
     s.t += dt;
     const b = s.cam;
+
+    // Land shots (swap-remove from the pool) and spawn pooled debris.
     let landed = 0;
-    s.shots = s.shots.filter((sh) => {
-      if (s.t - sh.t0 < FLIGHT) return true;
-      if (s.grid.cells[sh.idx]) {
-        const at = toScreen(b, sh.idx);
-        removeCell(s.grid, sh.idx);
-        landed++;
-        if (s.bits.length < 120)
-          for (let i = 0; i < 3; i++)
-            s.bits.push({ x: at.x, y: at.y, vx: (Math.random() - 0.5) * 170, vy: -60 - Math.random() * 130, color: PALETTE[sh.color], t0: s.t, s: a * (0.35 + Math.random() * 0.3) });
+    for (let i = 0; i < s.shotN; ) {
+      const sh = s.shots[i];
+      if (s.t - sh.t0 < FLIGHT) {
+        i++;
+        continue;
       }
-      s.targeted.delete(sh.idx);
-      return false;
-    });
+      s.taken[sh.idx] = 0;
+      if (removeVoxel(S, sh.idx)) {
+        landed++;
+        if (s.bitN < BIT_CAP && (landed <= 2 || s.rand() < 0.35)) {
+          cellScreen(S, b, sh.idx, scratch);
+          const bit = s.bits[s.bitN++];
+          bit.x = mcx + scratch.x * a;
+          bit.y = mcy + scratch.y * a;
+          bit.vx = (s.rand() - 0.5) * 170;
+          bit.vy = -60 - s.rand() * 130;
+          bit.ci = sh.ci;
+          bit.t0 = s.t;
+        }
+      }
+      const last = s.shots[--s.shotN];
+      s.shots[s.shotN] = sh;
+      s.shots[i] = last;
+    }
     if (landed) {
-      s.version++;
       haptics.soft();
       playSound('pop', { volume: 0.3, throttleMs: 60 });
     }
-    s.bits = s.bits.filter((bit) => s.t - bit.t0 < 0.55);
-    for (const bit of s.bits) {
+    for (let i = 0; i < s.bitN; ) {
+      const bit = s.bits[i];
+      if (s.t - bit.t0 >= BIT_LIFE) {
+        const last = s.bits[--s.bitN];
+        s.bits[s.bitN] = bit;
+        s.bits[i] = last;
+        continue;
+      }
       bit.x += bit.vx * dt;
       bit.y += bit.vy * dt;
       bit.vy += 520 * dt;
+      i++;
     }
 
     refreshCaches(s);
 
-    // Docked pods fire only at cubes of their colour that the camera can see (closest first).
-    s.dock.forEach((p, i) => {
-      if (!p) return;
+    // Docked pods fire at visible cubes of their colour (nearest first), several per frame on big models.
+    let dockChanged = false;
+    let fired = false;
+    for (let i = 0; i < DOCK_SIZE; i++) {
+      const p = s.dock[i];
+      if (!p) continue;
       p.cd -= dt;
-      if (p.ammo <= 0 || p.cd > 0) return;
-      const from = slotCenter(i);
-      let best = -1;
-      let bestScore = Infinity;
-      for (const idx of s.vis) {
-        if (s.targeted.has(idx) || colorAt(s.grid, idx) !== p.color) continue;
-        const c = toScreen(b, idx);
-        const score = -c.depth * 1000 + Math.abs(c.x - from.x) + (from.y - c.y) * 0.3;
-        if (score < bestScore) {
-          bestScore = score;
-          best = idx;
+      let n = 0;
+      while (p.cd <= 0 && p.ammo > 0 && n < MAX_SHOTS_PER_FRAME && s.shotN < SHOT_CAP) {
+        const idx = s.vis.next(S, p.ci, s.taken);
+        if (idx < 0) {
+          p.cd = 0;
+          break;
         }
+        s.taken[idx] = 1;
+        const sh = s.shots[s.shotN++];
+        sh.idx = idx;
+        sh.ci = p.ci;
+        sh.t0 = s.t;
+        sh.slot = i;
+        p.ammo--;
+        p.cd += 1 / s.rate;
+        p.firedAt = s.t;
+        n++;
+        fired = true;
       }
-      if (best < 0) return;
-      s.targeted.add(best);
-      p.ammo--;
-      p.cd = FIRE_INTERVAL;
-      p.firedAt = s.t;
-      s.shots.push({ idx: best, color: p.color, t0: s.t, slot: i });
-      playSound('shoot', { volume: 0.12, throttleMs: 70 });
-    });
-    s.dock = s.dock.map((p) => {
-      if (p && p.ammo <= 0) {
+      if (p.ammo <= 0) {
+        s.dock[i] = null;
+        dockChanged = true;
         haptics.light();
-        return null;
       }
-      return p;
-    });
+    }
+    if (fired) playSound('shoot', { volume: 0.12, throttleMs: 70 });
+
+    // Redraw the model at most once per frame for camera moves, ~30 Hz for removals alone.
+    if (s.camVersion !== s.drawnCam || (S.version !== s.drawnTopo && s.t - s.drawAt >= REDRAW_INTERVAL)) {
+      s.drawVersion++;
+      s.drawnCam = s.camVersion;
+      s.drawnTopo = S.version;
+      s.drawAt = s.t;
+    }
+    if (dockChanged || s.t - s.hudAt >= HUD_INTERVAL) refreshHud(s);
 
     if (s.ended) return;
-    if (s.grid.count === 0 && s.shots.length === 0) {
+    if (S.g.count === 0 && s.shotN === 0) {
       s.ended = true;
       setTimeout(() => onEnd(true, model.voxels.length), 350);
-    } else if (s.shots.length === 0 && s.dock.every((p) => p !== null)) {
+    } else if (s.shotN === 0 && s.dock.every((p) => p !== null)) {
       // Jam: all 5 slots full and none of the docked colours is left anywhere on the model's surface.
-      const onModel = new Set(s.onModel.split(','));
-      if (s.dock.every((p) => !onModel.has(p!.color))) {
+      if (s.dock.every((p) => S.n[p!.ci] === 0)) {
         s.ended = true;
         haptics.error();
-        setTimeout(() => onEnd(false, model.voxels.length - s.grid.count), 500);
+        setTimeout(() => onEnd(false, model.voxels.length - S.g.count), 500);
       }
     }
   }, size.w > 0 && !paused);
@@ -480,16 +582,18 @@ function Board({
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
           const w = world.current!;
-          w.lastDrag = { dx: 0, dy: 0 };
+          w.lastDrag.dx = 0;
+          w.lastDrag.dy = 0;
         },
         onPanResponderMove: (_, g) => {
           const w = world.current!;
           // Incremental trackball: rotate by the delta since the previous move event.
           const ddx = g.dx - w.lastDrag.dx;
           const ddy = g.dy - w.lastDrag.dy;
-          w.lastDrag = { dx: g.dx, dy: g.dy };
+          w.lastDrag.dx = g.dx;
+          w.lastDrag.dy = g.dy;
           if (!ddx && !ddy) return;
-          w.cam = orbit(w.cam, ddx * ROTATE_SPEED, ddy * ROTATE_SPEED);
+          orbitInPlace(w.cam, ddx * ROTATE_SPEED, ddy * ROTATE_SPEED);
           w.camVersion++;
           if (!w.dragged && Math.hypot(g.dx, g.dy) > 8) w.dragged = true;
         },
@@ -512,92 +616,79 @@ function Board({
         return;
       }
       s.cols[ci] = s.cols[ci].slice(1);
-      s.dock[free] = { ...pod, cd: 0.18, firedAt: -1 };
+      s.dock[free] = { ...pod, ci: s.S.g.colors.indexOf(pod.color), cd: 0.18, firedAt: -1 };
       s.gridVersion++;
+      refreshHud(s);
       haptics.medium();
       playSound('select');
     },
     [shake],
   );
 
-  refreshCaches(s);
-  const b = s.cam;
-  const inViewSet = new Set<string>();
-  for (const idx of s.vis) {
-    const c = colorAt(s.grid, idx);
-    if (c) inViewSet.add(c);
+  // Hint: first teach dragging, then nudge when a docked colour exists but is out of view.
+  const viewSet = s.inView;
+  const waiting = s.dock.some((p) => p && !viewSet.split(',').includes(p.color) && s.S.n[p.ci] > 0);
+  const hint = !s.dragged ? 'drag' : waiting ? 'wait' : null;
+  const pct = Math.round((1 - s.hudCount / model.voxels.length) * 100) / 100;
+
+  // Shots & debris: one trail path + one head path per colour, one debris path per colour.
+  const fx: ReactNode[] = [];
+  if (W) {
+    const names = s.S.g.colors;
+    const trails: string[] = names.map(() => '');
+    const heads: string[] = names.map(() => '');
+    for (let i = 0; i < s.shotN; i++) {
+      const sh = s.shots[i];
+      const k = Math.min(1, (s.t - sh.t0) / FLIGHT);
+      cellScreen(s.S, s.cam, sh.idx, scratch);
+      const fx0 = slotX(sh.slot);
+      const tx = mcx + scratch.x * a;
+      const ty = mcy + scratch.y * a;
+      const x = fx0 + (tx - fx0) * k;
+      const y = slotY + (ty - slotY) * k;
+      const k0 = Math.max(0, k - 0.25);
+      const px = fx0 + (tx - fx0) * k0;
+      const py = slotY + (ty - slotY) * k0;
+      trails[sh.ci] += `M${px.toFixed(1)} ${py.toFixed(1)}L${x.toFixed(1)} ${y.toFixed(1)}`;
+      heads[sh.ci] += `M${(x - 3.5).toFixed(1)} ${(y - 3.5).toFixed(1)}h7v7h-7Z`;
+    }
+    const debris: string[] = names.map(() => '');
+    for (let i = 0; i < s.bitN; i++) {
+      const bit = s.bits[i];
+      const sz = a * 0.6 * (1 - (s.t - bit.t0) / BIT_LIFE) + 1;
+      debris[bit.ci] += `M${(bit.x - sz / 2).toFixed(1)} ${(bit.y - sz / 2).toFixed(1)}h${sz.toFixed(1)}v${sz.toFixed(1)}h${(-sz).toFixed(1)}Z`;
+    }
+    names.forEach((name, c) => {
+      const col = PALETTE[name];
+      if (trails[c]) fx.push(<Path key={`t${c}`} d={trails[c]} stroke={col} strokeWidth={3} strokeLinecap="round" opacity={0.55} fill="none" />);
+      if (debris[c]) fx.push(<Path key={`b${c}`} d={debris[c]} fill={col} stroke={darken(col, 0.3)} strokeWidth={0.6} />);
+      if (heads[c]) fx.push(<Path key={`h${c}`} d={heads[c]} fill={col} stroke={darken(col, 0.35)} strokeWidth={1.2} />);
+    });
   }
-  const inView = [...inViewSet].sort().join(',');
-  const onModelSet = new Set(s.onModel.split(','));
-  const pct = 1 - s.grid.count / model.voxels.length;
-  const waiting = s.dock.some((p) => p && !inViewSet.has(p.color) && onModelSet.has(p.color));
 
   return (
     <View style={{ flex: 1 }}>
-      <StageHud
-        stage={level + 1}
-        progress={pct}
-        right={
-          <View style={styles.cubesPill}>
-            <Text style={styles.cubesText}>{s.grid.count}</Text>
-            <Text style={styles.cubesLabel}>cubes</Text>
-          </View>
-        }
-      />
+      <Hud stage={level + 1} progress={pct} count={s.hudCount} />
       <View style={{ flex: 1 }} onLayout={(e) => setSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })}>
         {W ? (
           <>
             <View style={{ height: modelH }} {...pan.panHandlers}>
               <StageBackdrop w={W} h={modelH} />
-              <ModelLayer grid={s.grid} version={s.version} orient={s.cam} camVersion={s.camVersion} a={a} cx={mcx} cy={mcy} w={W} h={modelH} />
-              {!s.dragged ? (
-                <View pointerEvents="none" style={styles.hintPill}>
-                  <Text style={styles.hintText}>↻ Drag to rotate</Text>
-                </View>
-              ) : waiting ? (
-                <View pointerEvents="none" style={[styles.hintPill, { backgroundColor: 'rgba(75,224,138,0.9)' }]}>
-                  <Text style={[styles.hintText, { color: '#0B3D24' }]}>↻ Rotate to bring docked colours into view</Text>
-                </View>
-              ) : null}
+              <ModelLayer mesher={s.mesher} cam={s.cam} drawVersion={s.drawVersion} a={a} cx={mcx} cy={mcy} w={W} h={modelH} />
+              <Hint mode={hint} />
             </View>
 
             {/* 5-slot recessed dock tray */}
             <Animated.View style={[styles.dock, { height: dockH, transform: [{ translateX: shake }] }]}>
-              {s.dock.map((p, i) => {
-                const state: PodState = p ? (inViewSet.has(p.color) ? undefined : onModelSet.has(p.color) ? 'live' : 'risk') : undefined;
-                return (
-                  <View key={i} style={[styles.slot, { width: slot, height: slot }, state === 'live' && styles.slotWait, state === 'risk' && styles.slotIdle]}>
-                    {p ? <DockedPod key={p.id} pod={p} size={slot - 6} recoil={s.t - p.firedAt < 0.05} state={state} /> : <Star size={slot * 0.62} />}
-                  </View>
-                );
-              })}
+              <Dock slots={s.dockView} sig={s.dockSig} slot={slot} />
             </Animated.View>
 
             {/* 5 × 3 pod grid: only the front row (top) can be tapped */}
-            <PodGrid cols={s.cols} version={s.gridVersion} size={cell} inView={inView} onModel={s.onModel} onTap={deploy} />
+            <PodGrid cols={s.cols} version={s.gridVersion} size={cell} inView={s.inView} onModel={s.onModel} onTap={deploy} />
 
             {/* Shots & debris */}
             <Svg pointerEvents="none" width={W} height={size.h} style={StyleSheet.absoluteFill}>
-              {s.shots.map((sh, i) => {
-                const k = Math.min(1, (s.t - sh.t0) / FLIGHT);
-                const from = slotCenter(sh.slot);
-                const to = toScreen(b, sh.idx);
-                const x = from.x + (to.x - from.x) * k;
-                const y = from.y + (to.y - from.y) * k;
-                const px = from.x + (to.x - from.x) * Math.max(0, k - 0.25);
-                const py = from.y + (to.y - from.y) * Math.max(0, k - 0.25);
-                const c = PALETTE[sh.color];
-                return (
-                  <G key={i}>
-                    <Line x1={px} y1={py} x2={x} y2={y} stroke={c} strokeWidth={3} strokeLinecap="round" opacity={0.55} />
-                    <Rect x={x - 4} y={y - 4} width={8} height={8} rx={2} fill={c} stroke={darken(c, 0.35)} strokeWidth={1.2} />
-                  </G>
-                );
-              })}
-              {s.bits.map((bit, i) => {
-                const k = (s.t - bit.t0) / 0.55;
-                return <Rect key={`b${i}`} x={bit.x - bit.s / 2} y={bit.y - bit.s / 2} width={bit.s} height={bit.s} fill={bit.color} stroke={darken(bit.color, 0.3)} strokeWidth={0.6} opacity={1 - k} />;
-              })}
+              {fx}
             </Svg>
           </>
         ) : null}

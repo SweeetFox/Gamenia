@@ -1,17 +1,19 @@
-import { initialState, searchMoves, solve, applyMove, type Card, type Level, type Op } from './logic';
+import { applyMove, initialState, searchMoves, solve, type Card, type Level, type Op } from './logic';
 
 /**
- * Endless Math Solitaire deals. `generateDeal(seed)` is fully deterministic for a seed: it builds a
- * random candidate deal, asks the exact solver to prove it winnable within a small state budget and
- * keeps it only if it also needs enough real decisions. Otherwise it tries the next candidate from
- * the same seeded stream. A few relaxed fallbacks guarantee termination.
+ * Endless Math Solitaire deals in three player-selected modes. `generateDeal(seed, mode)` is fully
+ * deterministic: it builds random candidates from a seeded stream, asks the exact solver to prove
+ * each one winnable within a small state budget, and keeps the first one whose winning line also
+ * needs enough real decisions. Every card belongs to a foundation (no fillers): the deck + tableau
+ * hold exactly `quota` cards of each target value.
  */
 
-export type Tier = 'easy' | 'medium' | 'hard';
+export type Mode = 'easy' | 'medium' | 'hard';
+export const MODES: Mode[] = ['easy', 'medium', 'hard'];
 
 export type Deal = {
   seed: number;
-  tier: Tier;
+  mode: Mode;
   level: Level;
   /** Candidates built before one was accepted. */
   tries: number;
@@ -24,42 +26,81 @@ export type Deal = {
 };
 
 type Params = {
-  tier: Tier;
-  columns: number;
   foundations: number;
-  quotaMin: number;
-  quotaMax: number;
-  singles: [number, number];
-  distractors: [number, number];
-  stock: [number, number];
-  recycles: [number, number];
-  minDecisions: number;
+  quota: [number, number];
+  total: [number, number];
+  columns: number;
+  deck: [number, number];
   maxDown: number;
-  /** How strongly distractors are pushed into the tableau (1 = no bias). */
-  tabBias: number;
+  recycles: [number, number];
+  /** Targets are drawn from [lo, hi] inside a window this wide (similar values are harder). */
+  range: [number, number];
+  window: number;
+  ops: Op[];
+  plain: number;
+  bigOperands: boolean;
+  minDecisions: number;
+  /** Max face-up equal cards per column stack. */
+  maxStack: number;
 };
 
-const PARAMS: Record<Tier, Params> = {
-  easy: { tier: 'easy', columns: 6, foundations: 3, quotaMin: 6, quotaMax: 8, singles: [3, 4], distractors: [10, 12], stock: [15, 17], recycles: [1, 1], minDecisions: 8, maxDown: 4, tabBias: 1.8 },
-  medium: { tier: 'medium', columns: 7, foundations: 3, quotaMin: 6, quotaMax: 8, singles: [5, 6], distractors: [13, 16], stock: [16, 20], recycles: [0, 1], minDecisions: 12, maxDown: 5, tabBias: 3 },
-  hard: { tier: 'hard', columns: 7, foundations: 4, quotaMin: 7, quotaMax: 8, singles: [6, 8], distractors: [15, 18], stock: [18, 22], recycles: [0, 1], minDecisions: 16, maxDown: 6, tabBias: 3 },
+export const MODE_PARAMS: Record<Mode, Params> = {
+  easy: {
+    foundations: 4,
+    quota: [5, 5],
+    total: [20, 20],
+    columns: 6,
+    deck: [8, 8],
+    maxDown: 3,
+    recycles: [1, 1],
+    range: [6, 24],
+    window: 12,
+    ops: ['+', '−', '×'],
+    plain: 0.08,
+    bigOperands: false,
+    minDecisions: 6,
+    maxStack: 4,
+  },
+  medium: {
+    foundations: 5,
+    quota: [6, 6],
+    total: [30, 30],
+    columns: 6,
+    deck: [12, 14],
+    maxDown: 4,
+    recycles: [0, 0],
+    range: [10, 40],
+    window: 16,
+    ops: ['+', '−', '×', '÷'],
+    plain: 0.04,
+    bigOperands: false,
+    minDecisions: 10,
+    maxStack: 3,
+  },
+  hard: {
+    foundations: 6,
+    quota: [6, 8],
+    total: [42, 48],
+    columns: 7,
+    deck: [18, 22],
+    maxDown: 6,
+    recycles: [0, 0],
+    range: [12, 60],
+    window: 22,
+    ops: ['+', '−', '×', '÷'],
+    plain: 0,
+    bigOperands: true,
+    minDecisions: 14,
+    maxStack: 3,
+  },
 };
 
-export const DEAL_LIMITS = {
-  columns: [6, 7],
-  foundations: [3, 4],
-  quota: [5, 8],
-  stock: [15, 25],
-  target: [6, 60],
-  cards: [28, 60],
-} as const;
-
-const SOLVE_BUDGET = 1500;
-const MAX_TRIES = 24;
-/** Total solver states before the generator starts relaxing the deal (keeps device time bounded). */
-const STATE_CAP = 4500;
-/** Floor on real choices along the winning line, even for relaxed deals. */
-export const MIN_DECISIONS = 8;
+const SOLVE_BUDGET: Record<Mode, number> = { easy: 1200, medium: 1200, hard: 1200 };
+const MAX_TRIES = 30;
+/** Total solver states before the generator settles / loosens (bounds time on device). */
+const STATE_CAP = 3000;
+/** Absolute floor on real choices along the winning line (also checked by verify.ts). */
+export const MIN_DECISIONS: Record<Mode, number> = { easy: 4, medium: 6, hard: 8 };
 
 /* ------------------------------------------------------------------ */
 /* PRNG                                                                */
@@ -90,7 +131,7 @@ function shuffle<T>(rnd: Rnd, a: T[]): T[] {
 /* Expressions                                                         */
 /* ------------------------------------------------------------------ */
 
-function exprFor(v: number, op: Op, rnd: Rnd, hard: boolean): string | null {
+function exprFor(v: number, op: Op, rnd: Rnd, big: boolean): string | null {
   switch (op) {
     case '+': {
       if (v < 2) return null;
@@ -98,7 +139,7 @@ function exprFor(v: number, op: Op, rnd: Rnd, hard: boolean): string | null {
       return `${a} + ${v - a}`;
     }
     case '−': {
-      const b = ri(rnd, 1, hard ? 25 : v < 10 ? 9 : 15);
+      const b = ri(rnd, 1, big ? 30 : v < 10 ? 9 : 15);
       return `${v + b} − ${b}`;
     }
     case '×': {
@@ -109,21 +150,18 @@ function exprFor(v: number, op: Op, rnd: Rnd, hard: boolean): string | null {
       return `${a} × ${b}`;
     }
     case '÷': {
-      const maxB = Math.max(2, Math.min(9, Math.floor((hard ? 160 : 90) / v)));
+      const maxB = Math.max(2, Math.min(9, Math.floor((big ? 180 : 100) / v)));
       const b = ri(rnd, 2, maxB);
       return `${v * b} ÷ ${b}`;
     }
   }
 }
 
-const OPS: Op[] = ['+', '−', '×', '÷'];
-
-function makeCard(v: number, rnd: Rnd, hard: boolean): Card {
-  if (rnd() < 0.06) return { text: String(v), value: v, op: null };
-  // × and ÷ are preferred when they exist so the four operations show up evenly.
-  const order = shuffle(rnd, [...OPS]);
+function makeCard(v: number, rnd: Rnd, p: Params): Card {
+  if (rnd() < p.plain) return { text: String(v), value: v, op: null };
+  const order = shuffle(rnd, [...p.ops]);
   for (const op of order) {
-    const text = exprFor(v, op, rnd, hard);
+    const text = exprFor(v, op, rnd, p.bigOperands);
     if (text) return { text, value: v, op };
   }
   return { text: String(v), value: v, op: null };
@@ -133,77 +171,51 @@ function makeCard(v: number, rnd: Rnd, hard: boolean): Card {
 /* Candidate deal                                                      */
 /* ------------------------------------------------------------------ */
 
-function pickTargets(rnd: Rnd, n: number): number[] {
-  const out: number[] = [];
-  let guard = 0;
-  while (out.length < n && guard++ < 500) {
-    const t = ri(rnd, DEAL_LIMITS.target[0], DEAL_LIMITS.target[1]);
-    if (out.every((u) => Math.abs(u - t) >= 4)) out.push(t);
+/** `n` distinct targets inside one window — close values (and shared factors) make it harder. */
+function pickTargets(rnd: Rnd, p: Params): number[] {
+  const n = p.foundations;
+  const lo = ri(rnd, p.range[0], p.range[1] - p.window);
+  const hi = lo + p.window;
+  const pool: number[] = [];
+  for (let v = lo; v <= hi; v++) {
+    pool.push(v);
+    // Numbers with many factor pairs get extra weight: their cards are the hardest to tell apart.
+    let pairs = 0;
+    for (let a = 2; a * a <= v; a++) if (v % a === 0) pairs++;
+    for (let k = 0; k < Math.min(2, pairs); k++) pool.push(v);
   }
-  return out.sort((a, b) => a - b);
+  const out = new Set<number>();
+  while (out.size < n) out.add(pool[ri(rnd, 0, pool.length - 1)]);
+  return [...out].sort((a, b) => a - b);
 }
 
-function pickDistractValue(rnd: Rnd, targets: number[], used: Set<number>): number {
-  for (let guard = 0; guard < 200; guard++) {
-    let v: number;
-    const r = rnd();
-    const t = targets[ri(rnd, 0, targets.length - 1)];
-    if (r < 0.45) v = t + (rnd() < 0.5 ? -1 : 1) * ri(rnd, 1, 2); // near miss
-    else if (r < 0.6) v = t + (rnd() < 0.5 ? -10 : 10);
-    else v = ri(rnd, 4, 64);
-    if (v >= 3 && v <= 70 && !targets.includes(v) && !used.has(v)) return v;
+function pickQuotas(rnd: Rnd, p: Params): number[] {
+  for (;;) {
+    const q = Array.from({ length: p.foundations }, () => ri(rnd, p.quota[0], p.quota[1]));
+    const sum = q.reduce((a, b) => a + b, 0);
+    if (sum >= p.total[0] && sum <= p.total[1]) return q;
   }
-  for (let v = 3; ; v++) if (!targets.includes(v) && !used.has(v)) return v;
 }
 
-function candidate(rnd: Rnd, p: Params, name: string, relax: number): Level {
-  const F = p.foundations === 3 && p.tier === 'medium' && rnd() < 0.35 ? 4 : p.foundations;
-  const targets = pickTargets(rnd, F);
-  const quotas = targets.map(() => ri(rnd, p.quotaMin, p.quotaMax));
+function candidate(rnd: Rnd, p: Params, name: string): Level {
+  const targets = pickTargets(rnd, p);
+  const quotas = pickQuotas(rnd, p);
   const values: number[] = [];
   targets.forEach((t, i) => {
     for (let k = 0; k < quotas[i]; k++) values.push(t);
   });
-  // Distractors: some loners, the rest in stackable groups of 2–3.
-  const used = new Set<number>();
-  const singles = Math.max(0, ri(rnd, p.singles[0], p.singles[1]) - relax);
-  const D = Math.max(singles, ri(rnd, p.distractors[0], p.distractors[1]) - relax * 2);
-  for (let k = 0; k < singles; k++) {
-    const v = pickDistractValue(rnd, targets, used);
-    used.add(v);
-    values.push(v);
-  }
-  let left = D - singles;
-  while (left > 0) {
-    const g = left === 1 ? 1 : left === 4 ? 2 : Math.min(left, ri(rnd, 2, 3));
-    const v = pickDistractValue(rnd, targets, used);
-    used.add(v);
-    for (let k = 0; k < g; k++) values.push(v);
-    left -= g;
-  }
-  const hard = p.tier === 'hard';
-  const cards = values.map((v) => makeCard(v, rnd, hard));
-  // Tableau sizes: every column gets 1 face-up card and ≥1 face-down; the rest goes to the deck.
+  const cards = values.map((v) => makeCard(v, rnd, p));
+  const ids = shuffle(
+    rnd,
+    cards.map((_, i) => i),
+  );
+  // Every column gets 1 face-up card and ≥1 face-down; the rest goes to the deck.
   const C = p.columns;
   const total = cards.length;
-  const stock = Math.min(total - C * 2, ri(rnd, p.stock[0], p.stock[1]));
-  // Distractors lean toward the tableau (where they cover hidden cards and must be dealt with);
-  // weighted random order: key = u^(1/w), highest keys fill the tableau.
-  const keyed = cards.map((c, i) => ({ i, k: Math.pow(rnd(), 1 / (targets.includes(c.value) ? 1 : p.tabBias)) }));
-  keyed.sort((x, y) => y.k - x.k || x.i - y.i);
-  const tab = shuffle(
-    rnd,
-    keyed.slice(0, total - stock).map((x) => x.i),
-  );
-  const deck = shuffle(
-    rnd,
-    keyed.slice(total - stock).map((x) => x.i),
-  );
-  const ids = [...tab, ...deck];
+  const deck = Math.min(total - C * 2, ri(rnd, p.deck[0], p.deck[1]));
   const down = new Array(C).fill(1);
-  let extra = total - stock - C * 2;
-  let guard = 0;
-  while (extra > 0 && guard++ < 1000) {
+  let extra = total - deck - C * 2;
+  while (extra > 0) {
     const i = ri(rnd, 0, C - 1);
     if (down[i] < p.maxDown) {
       down[i]++;
@@ -216,63 +228,51 @@ function candidate(rnd: Rnd, p: Params, name: string, relax: number): Level {
     pos += d + 1;
     return col;
   });
-  return {
-    name,
-    targets,
-    quotas,
-    cards,
-    columns,
-    stock: ids.slice(pos),
-    recycles: Math.min(3, ri(rnd, p.recycles[0], p.recycles[1]) + relax),
-  };
+  return { name, targets, quotas, cards, columns, stock: ids.slice(pos), recycles: ri(rnd, p.recycles[0], p.recycles[1]), maxStack: p.maxStack };
 }
 
 /** Steps on a winning line where the solver had a real choice (not forced, not the only move). */
-function countDecisions(level: Level, path: ReturnType<typeof solve>['path']): number {
+export function countDecisions(level: Level, path: ReturnType<typeof solve>['path']): number {
   let s = initialState(level);
   let n = 0;
   for (const m of path) {
-    const options = searchMoves(level, s).filter((x) => x.k === 'move');
-    if (options.length >= 2) n++;
+    if (searchMoves(level, s).filter((x) => x.k === 'move').length >= 2) n++;
     s = applyMove(level, s, m);
   }
   return n;
 }
 
-export const tierOf = (seed: number): Tier => {
-  const r = mulberry32(seed ^ 0x9e3779b9)();
-  return r < 0.3 ? 'easy' : r < 0.75 ? 'medium' : 'hard';
-};
-
 export function dealName(seed: number): string {
   return (seed >>> 0).toString(36).toUpperCase().padStart(5, '0').slice(-5);
 }
 
-export function generateDeal(seed: number): Deal {
-  const tier = tierOf(seed);
-  const p = PARAMS[tier];
-  const rnd = mulberry32(seed);
+const MODE_SALT: Record<Mode, number> = { easy: 0x1e5, medium: 0x3d1, hard: 0x7a9 };
+
+export function generateDeal(seed: number, mode: Mode): Deal {
+  const p = MODE_PARAMS[mode];
+  const rnd = mulberry32((seed ^ Math.imul(MODE_SALT[mode], 0x9e3779b1)) >>> 0);
   const name = `Deal #${dealName(seed)}`;
   let states = 0;
-  let fallback: { level: Level; solution: number; decisions: number } | null = null;
-  let relaxFrom = MAX_TRIES;
-  for (let tries = 1; tries <= MAX_TRIES + 40; tries++) {
-    // Out of tries or solver budget: relax step by step (fewer loners, more recycles) so a deal is
-    // always found quickly.
-    if (tries <= relaxFrom && states > STATE_CAP) relaxFrom = tries - 1;
-    const relax = tries <= relaxFrom ? 0 : Math.min(3, 1 + Math.floor((tries - relaxFrom) / 4));
-    const level = candidate(rnd, p, name, relax);
-    const r = solve(level, initialState(level), relax ? SOLVE_BUDGET / 2 : SOLVE_BUDGET);
+  let best: { level: Level; solution: number; decisions: number } | null = null;
+  for (let tries = 1; tries <= MAX_TRIES * 4; tries++) {
+    // Over the solver budget without any acceptable deal: loosen the stack cap / recycles a notch
+    // (still within the mode's card rules) so generation time stays bounded on device.
+    const relax = states > STATE_CAP ? 1 + Math.floor((states - STATE_CAP) / STATE_CAP) : 0;
+    const q = relax ? { ...p, maxStack: p.maxStack + relax, recycles: [p.recycles[0] + Math.min(1, relax), p.recycles[1] + Math.min(1, relax)] as [number, number] } : p;
+    const level = candidate(rnd, q, name);
+    const r = solve(level, initialState(level), SOLVE_BUDGET[mode]);
     states += r.states;
-    if (r.status !== 'win') continue;
-    const decisions = countDecisions(level, r.path);
-    const need = relax ? Math.max(MIN_DECISIONS, Math.ceil(p.minDecisions / 2)) : p.minDecisions;
-    if (decisions >= need) return { seed, tier, level, tries, solution: r.path.length, decisions, states };
-    if (!fallback || decisions > fallback.decisions) fallback = { level, solution: r.path.length, decisions };
+    if (r.status === 'win') {
+      const decisions = countDecisions(level, r.path);
+      if (decisions >= p.minDecisions) return { seed, mode, level, tries, solution: r.path.length, decisions, states };
+      if (decisions >= MIN_DECISIONS[mode] && (!best || decisions > best.decisions)) best = { level, solution: r.path.length, decisions };
+    }
+    // Out of tries or solver budget: settle for the best proven-winnable candidate seen so far.
+    if (best && (tries >= MAX_TRIES || states > STATE_CAP)) return { seed, mode, level: best.level, tries, solution: best.solution, decisions: best.decisions, states };
   }
-  // Practically unreachable; verify.ts would flag it.
-  const level = fallback?.level ?? candidate(rnd, p, name, 3);
-  return { seed, tier, level, tries: MAX_TRIES + 40, solution: fallback?.solution ?? 0, decisions: fallback?.decisions ?? 0, states };
+  // Practically unreachable (verify.ts would flag it): keep the last candidate.
+  const level = best?.level ?? candidate(rnd, p, name);
+  return { seed, mode, level, tries: MAX_TRIES * 4, solution: best?.solution ?? 0, decisions: best?.decisions ?? 0, states };
 }
 
 /** A fresh, non-deterministic seed for "New Deal". */
